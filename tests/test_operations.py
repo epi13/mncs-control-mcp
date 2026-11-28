@@ -104,6 +104,7 @@ def test_deployment_paths_and_unit_rendering(tmp_path: Path) -> None:
     assert "ProtectHome=read-only" in unit
     assert "ReadWritePaths=%h/Documents/Projects" in unit
     assert "%h/.local/share/mncs-environment/store" in unit
+    assert "%h/.local/share/mncs-environment/sessions" in unit
     assert "ProtectSystem=strict" in unit
     assert "NoNewPrivileges=true" in unit
     deployed_unit = (
@@ -113,6 +114,7 @@ def test_deployment_paths_and_unit_rendering(tmp_path: Path) -> None:
         / "mncs-control-tunnel.service"
     ).read_text(encoding="utf-8")
     assert "%h/.local/share/mncs-environment/store" in deployed_unit
+    assert "%h/.local/share/mncs-environment/sessions" in deployed_unit
 
 
 def test_update_watcher_units_reload_tunnel_for_control_and_environment_changes(
