@@ -7480,10 +7480,6 @@ class EnvironmentRPCServer:
         project = self._project_repository(record, cwd=cwd)
         project_checkout = self._registered_project_checkout(record, project, cwd)
         project_context = None
-        if isinstance(project_checkout, dict):
-            project_context = self._project_environment_identity(
-                record, project, working_checkout=project_checkout,
-            )
         campaign_id: str | None = None
         task_identity: str | None = None
         session_id: str | None = None
@@ -7576,6 +7572,17 @@ class EnvironmentRPCServer:
             raise ControlError(
                 "ENVIRONMENT_SESSION_INVALID",
                 "session identity must be a valid Environment session id",
+            )
+
+        # An exact authenticated session link is already the selector. Requiring
+        # today's project definition before asking Environment for that session
+        # makes legitimate resumptions fail when a task-local definition has
+        # since been removed. The exact session is still constrained below by
+        # the authenticated repository, registered checkout, principal, and
+        # Environment's linked project reference.
+        if session_id is None and isinstance(project_checkout, dict):
+            project_context = self._project_environment_identity(
+                record, project, working_checkout=project_checkout,
             )
 
         if getattr(self.environment_service, "authenticated_principal_id", None) != record.principal_id:

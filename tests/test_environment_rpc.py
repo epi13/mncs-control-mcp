@@ -3707,6 +3707,119 @@ def test_project_grant_returns_authenticated_campaign_capsule(tmp_path: Path) ->
     assert calls[-1] == ("mncs-environment", None, None, "ses_one")
 
 
+def test_exact_session_continuation_survives_removed_project_environment_definition(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    workspace = tmp_path / "projects"
+    project = workspace / "mncs-control-mcp"
+    checkout_path = project / ".worktrees" / "campaign"
+    checkout_path.mkdir(parents=True)
+    checkout = {
+        "repository": "mncs-control-mcp",
+        "path": str(checkout_path),
+        "repository_root": str(project),
+        "workspace_root": str(workspace),
+        "git_common_directory": str(project / ".git"),
+        "checkout_identity": "checkout-current-campaign",
+        "git_common_directory_identity": "git-common-control",
+        "branch": "campaign/resumable-session",
+        "head": "a" * 40,
+    }
+    server = EnvironmentRPCServer(
+        ControlConfig(
+            workspace_root=workspace,
+            sandbox_home=tmp_path / "home",
+            environment_rpc_socket=tmp_path / "rpc" / "environment.sock",
+        ),
+        environment_service=SimpleNamespace(state_dir=tmp_path / "state"),
+        policy=object(),
+    )
+    record = _GrantRecord(
+        grant_id="exact-session-continuation-grant",
+        principal_id="principal-test",
+        host_root=project,
+        sandbox_root="/workspace/mncs-control-mcp",
+        scope="project",
+        uid=0,
+        expires_at=time.monotonic() + 60,
+        token_file=tmp_path / "grant",
+    )
+    monkeypatch.setattr(
+        server, "_project_repository", lambda *_args, **_kwargs: "mncs-control-mcp",
+    )
+    monkeypatch.setattr(
+        server, "_registered_project_checkout", lambda *_args, **_kwargs: checkout,
+    )
+    monkeypatch.setattr(
+        server,
+        "_project_environment_identity",
+        lambda *_args, **_kwargs: (_ for _ in ()).throw(
+            AssertionError("exact session continuation must not need the removed definition")
+        ),
+    )
+
+    class Environment:
+        authenticated_principal_id = "principal-test"
+
+        @staticmethod
+        def _pkg():
+            return SimpleNamespace(entry=SimpleNamespace(
+                _working_checkout_matches_snapshot=lambda snapshot, requested: (
+                    snapshot.get("selected_checkouts", {})
+                    .get("mncs-control-mcp", {})
+                    .get("checkout_identity") == requested.get("checkout_identity")
+                ),
+            ))
+
+        @staticmethod
+        def campaign_continuation(
+            repository, campaign_id=None, task_identity=None, *, session_id=None,
+            working_checkout=None, definition_id=None, workspace_root=None,
+        ):
+            assert repository == "mncs-control-mcp"
+            assert session_id == "ses_previous_campaign"
+            assert working_checkout == checkout
+            assert definition_id is None
+            assert workspace_root is None
+            return {
+                "schema_version": "mncs.control.campaign-continuation/1",
+                "repository": repository,
+                "campaign_id": "cmp_previous_campaign",
+                "status": "ready",
+                "continuations_count": 1,
+                "continuations_truncated": False,
+                "continuations": [{
+                    "session_id": session_id,
+                    "definition_id": "env_removed_task_definition",
+                    "workspace_root": str(workspace),
+                    "selected_checkout": checkout,
+                    "lifecycle": "active",
+                    "project_reference": {
+                        "status": "linked",
+                        "basis": ["campaign.work_intent.repositories"],
+                    },
+                    "claim_ids": [],
+                    "claims": [],
+                    "claims_truncated": False,
+                }],
+            }
+
+    server.environment_service = Environment()
+    response = server._campaign_continuation(
+        record,
+        ["continuation", "--session-id=ses_previous_campaign"],
+        "req_exact_session_survives_removed_definition",
+        cwd=checkout_path,
+    )
+
+    assert response["ok"] is True
+    projected = json.loads(response["result"]["stdout"])
+    assert projected["status"] == "ready"
+    assert projected["selected_session_id"] == "ses_previous_campaign"
+    assert projected["selection_basis"] == "authenticated-exact-session-link"
+    assert record.bound_session_id == "ses_previous_campaign"
+
+
 def test_artifact_read_is_bound_to_environment_selected_project_session(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
