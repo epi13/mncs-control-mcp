@@ -535,6 +535,13 @@ class EnvironmentRPCServer:
                 and directory.casefold() == project.casefold()
             ]
             if len(configured_aliases) != 1:
+                if (original_error.code == "ENVIRONMENT_PROJECT_UNKNOWN"
+                        and isinstance(original_error.details, dict)
+                        and original_error.details.get("matches") == 0):
+                    raise ControlError(
+                        "ENVIRONMENT_RPC_INVALID_REQUEST",
+                        "local Environment project does not identify a configured workspace checkout",
+                    ) from original_error
                 raise original_error
             repository = configured_aliases[0]
             repository_identity, project_root = resolve_workspace_project_identity(
@@ -1934,6 +1941,7 @@ class EnvironmentRPCServer:
                         )
                         if not self._project_entry_scope_is_authorized(
                             definition, definition_path, repositories, record,
+                            self.config.repositories,
                         ):
                             raise ControlError(
                                 "ENVIRONMENT_AUTHORITY_DENIED",
@@ -2135,12 +2143,13 @@ class EnvironmentRPCServer:
                 index += 1
         return translated
 
+    @staticmethod
     def _project_entry_scope_is_authorized(
-        self,
         definition: Any,
         definition_path: Path | None,
         repositories: Any,
         record: _GrantRecord,
+        repository_directories: Any = None,
     ) -> bool:
         """Allow project entry within its own checkout and declared toolchains.
 
@@ -2151,7 +2160,10 @@ class EnvironmentRPCServer:
         checkout are allowed only when they contain that checkout alone.
         """
         try:
-            repository = self._project_repository_identity(record.host_root)
+            repository = project_repository_identity(
+                record.host_root,
+                repository_directories=repository_directories,
+            )
         except ControlError:
             return False
         if (not isinstance(definition, dict)
@@ -2160,9 +2172,9 @@ class EnvironmentRPCServer:
         scope = definition.get("workspace_scope")
         intent = definition.get("intent")
         if isinstance(scope, dict) and scope.get("kind") == "campaign":
-            return self._project_campaign_root_is_authorized(
+            return EnvironmentRPCServer._project_campaign_root_is_authorized(
                 definition, definition_path, repository, record.host_root,
-                self.config.repositories,
+                repository_directories,
             )
         if repositories == [repository]:
             return True
@@ -2230,7 +2242,7 @@ class EnvironmentRPCServer:
         definition_path: Path,
         repository: str,
         host_root: Path,
-        repository_directories: Any,
+        repository_directories: Any = None,
     ) -> bool:
         """Keep explicit campaign entry inside one granted checkout.
 
@@ -2299,7 +2311,7 @@ class EnvironmentRPCServer:
             return False
         try:
             checkout_identity = project_repository_identity(
-                checkout, require_manifest=True,
+                checkout, require_manifest=checkout.name != repository,
                 repository_directories=repository_directories,
             )
         except ControlError:
@@ -6407,6 +6419,7 @@ class EnvironmentRPCServer:
         scope_authorized = (
             self._project_entry_scope_is_authorized(
                 definition, definition_path, repositories, record,
+                self.config.repositories,
             )
             if record.scope == "project"
             else isinstance(scope, dict) and repositories == [repository]

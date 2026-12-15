@@ -192,7 +192,7 @@ def resolve_workspace_project_identity(
         )
     identity = project_repository_identity(
         project_root,
-        require_manifest=project_root.name.casefold() != repository.casefold(),
+        require_manifest=project_root.name != repository,
         repository_directories=repository_directories,
     )
     if identity.casefold() != repository.casefold():
