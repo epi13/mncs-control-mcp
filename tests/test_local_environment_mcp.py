@@ -22,6 +22,15 @@ from mncs_control_mcp.local_environment_mcp import (
     _rpc,
 )
 
+ENVIRONMENT_SESSIONS = (
+    Path(__file__).resolve().parents[2]
+    / "mncs-environment" / "mncs_env" / "sessions.py"
+)
+needs_environment = pytest.mark.skipif(
+    not ENVIRONMENT_SESSIONS.is_file(),
+    reason="sibling mncs-environment checkout is required",
+)
+
 
 def test_stable_tool_maps_only_named_environment_operations() -> None:
     context = _ProjectContext("secret", "/workspace/mncs-compiler/.worktrees/run")
@@ -1718,12 +1727,12 @@ def test_compiler_bootstrap_has_a_fixed_canonical_route(project, capability):
     argv, selected = _build_argv("invoke", {"capability": capability},
                                  context, project)
     assert selected and argv == ["invoke", "ses_selected", capability]
-    for project, arguments in [
+    for target_project, arguments in [
         ("mncs-stdlib", {"capability": capability}),
         (project, {"capability": capability, "request_file": "anything.json"}),
     ]:
         with pytest.raises(ValueError):
-            _build_argv("invoke", arguments, context, project)
+            _build_argv("invoke", arguments, context, target_project)
 
 
 def _setup_authority_rpc_project(
@@ -1837,6 +1846,7 @@ def _setup_authority_rpc_project(
     return server, bridge, def_path, trace
 
 
+@needs_environment
 def test_deterministic_scope_and_escape_denials_never_rebootstrap_or_replay(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -2094,6 +2104,7 @@ def test_missing_unknown_terminal_and_invalid_project_states_preserved(
         server.close()
 
 
+@needs_environment
 def test_real_control_grant_expiry_server_restart_and_bounded_recovery(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:

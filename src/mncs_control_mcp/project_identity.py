@@ -38,7 +38,7 @@ def project_repository_identity(
                 "ENVIRONMENT_WORKSPACE_ESCAPE",
                 "a case-variant project selector requires a repository manifest",
                 details={"path": str(root)},
-            )
+            ) from None
         return root.name
     except OSError as error:
         raise ControlError(
@@ -58,7 +58,7 @@ def project_repository_identity(
                 "ENVIRONMENT_WORKSPACE_ESCAPE",
                 "a case-variant project selector requires a repository manifest",
                 details={"path": str(root)},
-            )
+            ) from None
         return root.name
     except OSError as error:
         raise ControlError(

@@ -107,6 +107,7 @@ def test_post_commit_service_termination_requires_exact_successful_checkpoint(
 def test_path_options_are_mapped_in_split_and_equals_forms(tmp_path: Path) -> None:
     server = EnvironmentRPCServer(
         ControlConfig(
+            workspace_root=tmp_path,
             sandbox_home=tmp_path / "home",
             environment_rpc_socket=tmp_path / "rpc" / "environment.sock",
         ),
@@ -7361,6 +7362,7 @@ def test_entry_preserves_and_bounds_configured_workspace_root(tmp_path: Path) ->
     )
     server = EnvironmentRPCServer(
         ControlConfig(
+            workspace_root=projects,
             sandbox_home=tmp_path / "home",
             environment_rpc_socket=tmp_path / "rpc" / "environment.sock",
         ),

@@ -1688,6 +1688,7 @@ def test_enter_preserves_task_selector_ambiguity_details(tmp_path: Path) -> None
     assert raised.value.details["campaigns"] == ["campaign-a", "campaign-b"]
 
 
+@needs_environment
 def test_campaign_continuation_resolves_only_an_authenticated_task_selector(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -1801,6 +1802,7 @@ def test_campaign_continuation_resolves_only_an_authenticated_task_selector(
 
 
 
+@needs_environment
 def test_task_selector_uses_unique_authoritative_session_across_contexts(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:

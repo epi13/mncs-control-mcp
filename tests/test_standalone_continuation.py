@@ -3,13 +3,14 @@ import json
 import subprocess
 
 import pytest
+from test_environment_sessions import _config, needs_environment
 
 from mncs_control_mcp.environment_sessions import EnvironmentService
 from mncs_control_mcp.errors import ControlError
 from mncs_control_mcp.local_environment_mcp import LocalEnvironmentMCP
-from test_environment_sessions import _config
 
 
+@needs_environment
 def test_standalone_orientation_exact_session_recovery(tmp_path):
     config = _config(tmp_path)
     root = config.workspace_root / "mncs-actions"

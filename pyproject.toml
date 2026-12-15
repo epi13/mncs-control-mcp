@@ -24,6 +24,7 @@ packages = ["src/mncs_control_mcp"]
 [tool.ruff]
 target-version = "py311"
 line-length = 100
+extend-exclude = ["outputs"]
 
 [tool.ruff.lint]
 select = ["E4", "E7", "E9", "F", "I", "B", "UP"]
