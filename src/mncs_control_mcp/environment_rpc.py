@@ -31,7 +31,10 @@ from typing import Any
 from .environment_sessions import _claim_matches_working_checkout
 from .errors import ControlError
 from .native_application_contract import canonical_native_application_call
-from .project_identity import project_repository_identity
+from .project_identity import (
+    project_repository_identity,
+    resolve_workspace_project_identity,
+)
 
 MAX_REQUEST_BYTES = 256 * 1024
 MAX_RESPONSE_BYTES = 2 * 1024 * 1024
@@ -519,18 +522,33 @@ class EnvironmentRPCServer:
                 "local Environment entry requires one immediate workspace project name",
             )
         workspace_root = self.config.workspace_root.expanduser().resolve(strict=True)
-        project_path = workspace_root / project
-        if project_path.is_symlink():
-            raise ControlError(
-                "ENVIRONMENT_WORKSPACE_ESCAPE",
-                "configured project root must not be a symbolic link",
+        repository = project
+        try:
+            repository_identity, project_root = resolve_workspace_project_identity(
+                workspace_root, repository,
+                repository_directories=self.config.repositories,
             )
-        project_root = project_path.resolve(strict=True)
-        if project_root.parent != workspace_root or not project_root.is_dir():
-            raise ControlError(
-                "ENVIRONMENT_WORKSPACE_ESCAPE",
-                "project must be one immediate workspace directory",
+        except ControlError as original_error:
+            configured_aliases = [
+                identity for identity, directory in self.config.repositories.items()
+                if isinstance(directory, str)
+                and directory.casefold() == project.casefold()
+            ]
+            if len(configured_aliases) != 1:
+                if (original_error.code == "ENVIRONMENT_PROJECT_UNKNOWN"
+                        and isinstance(original_error.details, dict)
+                        and original_error.details.get("matches") == 0):
+                    raise ControlError(
+                        "ENVIRONMENT_RPC_INVALID_REQUEST",
+                        "local Environment project does not identify a configured workspace checkout",
+                    ) from original_error
+                raise original_error
+            repository = configured_aliases[0]
+            repository_identity, project_root = resolve_workspace_project_identity(
+                workspace_root, repository,
+                repository_directories=self.config.repositories,
             )
+        repository = repository_identity
         repository_identity = self._project_repository_identity(project_root)
         git_marker = project_root / ".git"
         try:
@@ -1923,6 +1941,7 @@ class EnvironmentRPCServer:
                         )
                         if not self._project_entry_scope_is_authorized(
                             definition, definition_path, repositories, record,
+                            self.config.repositories,
                         ):
                             raise ControlError(
                                 "ENVIRONMENT_AUTHORITY_DENIED",
@@ -2130,6 +2149,7 @@ class EnvironmentRPCServer:
         definition_path: Path | None,
         repositories: Any,
         record: _GrantRecord,
+        repository_directories: Any = None,
     ) -> bool:
         """Allow project entry within its own checkout and declared toolchains.
 
@@ -2140,8 +2160,9 @@ class EnvironmentRPCServer:
         checkout are allowed only when they contain that checkout alone.
         """
         try:
-            repository = EnvironmentRPCServer._project_repository_identity(
+            repository = project_repository_identity(
                 record.host_root,
+                repository_directories=repository_directories,
             )
         except ControlError:
             return False
@@ -2153,6 +2174,7 @@ class EnvironmentRPCServer:
         if isinstance(scope, dict) and scope.get("kind") == "campaign":
             return EnvironmentRPCServer._project_campaign_root_is_authorized(
                 definition, definition_path, repository, record.host_root,
+                repository_directories,
             )
         if repositories == [repository]:
             return True
@@ -2220,6 +2242,7 @@ class EnvironmentRPCServer:
         definition_path: Path,
         repository: str,
         host_root: Path,
+        repository_directories: Any = None,
     ) -> bool:
         """Keep explicit campaign entry inside one granted checkout.
 
@@ -2280,14 +2303,23 @@ class EnvironmentRPCServer:
         if len(checkouts) != 1:
             return False
         checkout = checkouts[0]
-        if (checkout.name != repository
-                or (checkout / ".git").is_symlink()):
+        if (checkout / ".git").is_symlink():
             return False
         try:
             checkout.resolve(strict=True).relative_to(project_root)
         except (OSError, ValueError):
             return False
-        return checkout.resolve(strict=True).parent == campaign_root
+        try:
+            checkout_identity = project_repository_identity(
+                checkout, require_manifest=checkout.name != repository,
+                repository_directories=repository_directories,
+            )
+        except ControlError:
+            return False
+        return (
+            checkout_identity == repository
+            and checkout.resolve(strict=True).parent == campaign_root
+        )
 
     def _validated_project_entry_context(
         self,
@@ -2341,6 +2373,7 @@ class EnvironmentRPCServer:
         try:
             authorized_campaign_root = self._project_campaign_root_is_authorized(
                 definition, definition_path, repository, project_root,
+                self.config.repositories,
             )
         except (OSError, RuntimeError, TypeError, ValueError):
             return None
@@ -5764,14 +5797,14 @@ class EnvironmentRPCServer:
             )
         return self._project_repository_identity(project_root)
 
-    @staticmethod
-    def _project_repository_identity(project_root: Path) -> str:
+    def _project_repository_identity(self, project_root: Path) -> str:
         """Return the manifest identity while retaining the physical checkout path."""
-        return project_repository_identity(project_root)
+        return project_repository_identity(
+            project_root, repository_directories=self.config.repositories,
+        )
 
-    @classmethod
     def _configured_project_root(
-        cls, workspace_root: Path, repository: str,
+        self, workspace_root: Path, repository: str,
     ) -> Path:
         """Resolve one immediate project directory by its canonical identity."""
         if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,119}", repository):
@@ -5779,10 +5812,25 @@ class EnvironmentRPCServer:
                 "ENVIRONMENT_PROJECT_UNKNOWN",
                 "configured repository identity is invalid",
             )
+        configured_directory = self.config.repositories.get(repository)
+        if configured_directory is not None and (
+            not isinstance(configured_directory, str)
+            or not configured_directory
+            or Path(configured_directory).name != configured_directory
+            or configured_directory in {".", ".."}
+            or "/" in configured_directory or "\\" in configured_directory
+        ):
+            raise ControlError(
+                "ENVIRONMENT_PROJECT_UNKNOWN",
+                "configured repository directory alias must be one immediate directory",
+            )
+        directory_names = {repository.casefold()}
+        if isinstance(configured_directory, str):
+            directory_names.add(configured_directory.casefold())
         try:
             candidates = [
                 child for child in workspace_root.iterdir()
-                if child.name.casefold() == repository.casefold()
+                if child.name.casefold() in directory_names
                 and not child.is_symlink()
                 and child.is_dir()
             ]
@@ -5805,7 +5853,7 @@ class EnvironmentRPCServer:
                 "configured project directory is unavailable",
             ) from error
         if (root.parent != workspace_root
-                or cls._project_repository_identity(root) != repository):
+                or self._project_repository_identity(root) != repository):
             raise ControlError(
                 "ENVIRONMENT_WORKSPACE_ESCAPE",
                 "configured project directory does not match its canonical repository identity",
@@ -6166,7 +6214,6 @@ class EnvironmentRPCServer:
                 else self._configured_project_root(workspace_root, repository)
             )
             if (project_root.parent != workspace_root
-                    or project_root.name.casefold() != repository.casefold()
                     or self._project_repository_identity(project_root) != repository):
                 if record.scope == "project":
                     return None
@@ -6277,7 +6324,6 @@ class EnvironmentRPCServer:
                 workspace_root, repository,
             )
         if (repository_root.parent != workspace_root
-                or repository_root.name.casefold() != repository.casefold()
                 or self._project_repository_identity(repository_root) != repository):
             raise ControlError(
                 "ENVIRONMENT_WORKSPACE_ESCAPE",
@@ -6373,6 +6419,7 @@ class EnvironmentRPCServer:
         scope_authorized = (
             self._project_entry_scope_is_authorized(
                 definition, definition_path, repositories, record,
+                self.config.repositories,
             )
             if record.scope == "project"
             else isinstance(scope, dict) and repositories == [repository]
