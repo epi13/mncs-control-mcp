@@ -107,6 +107,7 @@ def test_post_commit_service_termination_requires_exact_successful_checkpoint(
 def test_path_options_are_mapped_in_split_and_equals_forms(tmp_path: Path) -> None:
     server = EnvironmentRPCServer(
         ControlConfig(
+            workspace_root=tmp_path,
             sandbox_home=tmp_path / "home",
             environment_rpc_socket=tmp_path / "rpc" / "environment.sock",
         ),
@@ -297,6 +298,9 @@ def test_claim_worktree_path_can_name_an_exact_checkout_in_the_workspace(
         compiler / ".worktrees" / "native-application" / "mncs-forge"
     )
     provider.mkdir(parents=True)
+    (provider / ".git").write_text(
+        "gitdir: ../../../../mncs-compiler/.git/worktrees/native-application-mncs-forge\n"
+    )
 
     server = EnvironmentRPCServer(
         ControlConfig(
@@ -333,6 +337,65 @@ def test_claim_worktree_path_can_name_an_exact_checkout_in_the_workspace(
         "--worktree", str(provider),
         "--branch", "main",
     ]
+
+    # Campaign worktrees can be registered outside the repository's immediate
+    # directory while remaining inside the authorized workspace. The owner
+    # verifies registration and repository identity after this path mapping.
+    atlas = workspace / "mncs-atlas"
+    (atlas / ".git").mkdir(parents=True)
+    campaign_checkout = (
+        workspace / ".campaign-20260927-agent-native" / "mncs-atlas"
+    )
+    campaign_checkout.mkdir(parents=True)
+    (campaign_checkout / ".git").write_text(
+        "gitdir: ../mncs-atlas/.git/worktrees/agent-native\n"
+    )
+    campaign_translated = server._translate_argv(
+        [
+            "claims", "ses_cross_project_path",
+            "--acquire", "mncs-atlas",
+            "--worktree",
+            "/workspace/.campaign-20260927-agent-native/mncs-atlas",
+            "--branch", "campaign/agent-native-20260927-atlas",
+        ],
+        environment,
+        grant,
+    )
+    assert campaign_translated == [
+        "claims", "ses_cross_project_path",
+        "--acquire", "mncs-atlas",
+        "--worktree", str(campaign_checkout),
+        "--branch", "campaign/agent-native-20260927-atlas",
+    ]
+
+    unmarked = workspace / ".campaign-unregistered" / "mncs-atlas"
+    unmarked.mkdir(parents=True)
+    with pytest.raises(ControlError) as not_checkout:
+        server._translate_argv(
+            [
+                "claims", "ses_cross_project_path",
+                "--acquire", "mncs-atlas",
+                "--worktree", "/workspace/.campaign-unregistered/mncs-atlas",
+            ],
+            environment,
+            grant,
+        )
+    assert not_checkout.value.code == "ENVIRONMENT_WORKSPACE_ESCAPE"
+
+    symlink_marker = workspace / ".campaign-invalid-marker" / "mncs-atlas"
+    symlink_marker.mkdir(parents=True)
+    (symlink_marker / ".git").symlink_to(atlas / ".git", target_is_directory=True)
+    with pytest.raises(ControlError) as invalid_marker:
+        server._translate_argv(
+            [
+                "claims", "ses_cross_project_path",
+                "--acquire", "mncs-atlas",
+                "--worktree", "/workspace/.campaign-invalid-marker/mncs-atlas",
+            ],
+            environment,
+            grant,
+        )
+    assert invalid_marker.value.code == "ENVIRONMENT_WORKSPACE_ESCAPE"
 
     outside = tmp_path / "outside-worktree"
     outside.mkdir()
@@ -953,6 +1016,8 @@ def test_host_worktree_paths_map_through_the_project_sandbox_without_widening(
     outside = tmp_path / "outside"
     for path in (environment_checkout, compiler_checkout, outside):
         path.mkdir(parents=True)
+    for path in (environment_checkout, compiler_checkout):
+        (path / ".git").write_text("gitdir: ../../.git/worktrees/checkout\n")
     (environment / ".git").mkdir(parents=True)
     (compiler / ".git").mkdir(parents=True)
     symlink_checkout = environment / ".worktrees" / "checkout-alias"
@@ -7297,6 +7362,7 @@ def test_entry_preserves_and_bounds_configured_workspace_root(tmp_path: Path) ->
     )
     server = EnvironmentRPCServer(
         ControlConfig(
+            workspace_root=projects,
             sandbox_home=tmp_path / "home",
             environment_rpc_socket=tmp_path / "rpc" / "environment.sock",
         ),

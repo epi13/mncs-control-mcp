@@ -1438,25 +1438,23 @@ class EnvironmentRPCServer:
                 "ENVIRONMENT_WORKSPACE_ESCAPE",
                 "client worktree path must name a workspace checkout",
             )
-        immediate_root = workspace_root / relative.parts[0]
-        if (immediate_root.parent != workspace_root or immediate_root.is_symlink()
-                or not immediate_root.is_dir()):
-            raise ControlError(
-                "ENVIRONMENT_WORKSPACE_ESCAPE",
-                "client worktree path must remain under an immediate workspace project",
-            )
-        marker = immediate_root / ".git"
+        # A registered linked worktree may live outside the repository's
+        # immediate workspace directory (for example, under a campaign
+        # directory). The Environment owner verifies that the exact checkout
+        # is registered for the requested repository; this boundary only
+        # admits an existing Git checkout path inside the configured workspace.
+        marker = workspace_root / relative / ".git"
         try:
             marker_stat = marker.lstat()
         except OSError as marker_error:
             raise ControlError(
                 "ENVIRONMENT_WORKSPACE_ESCAPE",
-                "client worktree path must be under a Git project",
+                "client worktree path must identify a Git checkout",
             ) from marker_error
         if not (stat.S_ISDIR(marker_stat.st_mode) or stat.S_ISREG(marker_stat.st_mode)):
             raise ControlError(
                 "ENVIRONMENT_WORKSPACE_ESCAPE",
-                "client worktree project marker is invalid",
+                "client worktree Git marker is invalid",
             )
         cursor = workspace_root
         for part in relative.parts:
