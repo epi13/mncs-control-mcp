@@ -7618,6 +7618,92 @@ def test_project_resolution_uses_manifest_identity_for_case_variant_root(
     assert mismatch.value.code == "ENVIRONMENT_WORKSPACE_ESCAPE"
 
 
+def test_configured_repository_directory_alias_resolves_by_manifest_identity(
+    tmp_path: Path,
+) -> None:
+    workspace = tmp_path / "projects"
+    project = workspace / "machine-native-complexity-development-specification"
+    metadata = project / ".mncs"
+    metadata.mkdir(parents=True)
+    (metadata / "project.json").write_text(
+        json.dumps({"repository": "mncds"}), encoding="utf-8",
+    )
+    (metadata / "project-environment.json").write_text(
+        json.dumps({
+            "name": "mncds",
+            "workspace_scope": {"kind": "workspace", "repositories": ["mncds"]},
+        }),
+        encoding="utf-8",
+    )
+    subprocess.run(["git", "init", "--quiet", str(project)], check=True)
+    (project / "README.md").write_text("MNCDS fixture\n", encoding="utf-8")
+    subprocess.run(["git", "-C", str(project), "add", "."], check=True)
+    subprocess.run(
+        ["git", "-C", str(project), "-c", "user.name=MNCS Test",
+         "-c", "user.email=mncs-test@example.invalid", "commit", "--quiet",
+         "-m", "fixture"],
+        check=True,
+    )
+
+    server = EnvironmentRPCServer(
+        ControlConfig(
+            workspace_root=workspace,
+            repositories={
+                "mncds": "machine-native-complexity-development-specification",
+            },
+            sandbox_home=tmp_path / "home",
+            environment_rpc_socket=tmp_path / "rpc" / "environment.sock",
+        ),
+        environment_service=SimpleNamespace(
+            state_dir=tmp_path / "state",
+            _pkg=lambda: SimpleNamespace(
+                identity=SimpleNamespace(environment_id=lambda _definition: "env_mncds"),
+            ),
+        ),
+        policy=object(),
+    )
+
+    assert server._configured_project_root(workspace.resolve(), "mncds") == project.resolve()
+    assert server._project_repository_identity(project) == "mncds"
+    workspace_grant = _GrantRecord(
+        grant_id="mncds-alias-workspace-grant",
+        principal_id="principal-test",
+        host_root=workspace,
+        sandbox_root="/workspace",
+        scope="workspace",
+        uid=0,
+        expires_at=time.monotonic() + 60,
+        token_file=tmp_path / "workspace-grant",
+    )
+    assert server._project_environment_identity(
+        workspace_grant, "mncds",
+    ) == ("env_mncds", str(workspace.resolve()))
+
+    missing_mapping = EnvironmentRPCServer(
+        ControlConfig(
+            workspace_root=workspace,
+            repositories={},
+            sandbox_home=tmp_path / "home-2",
+            environment_rpc_socket=tmp_path / "rpc-2" / "environment.sock",
+        ),
+        environment_service=SimpleNamespace(state_dir=tmp_path / "state-2"),
+        policy=object(),
+    )
+    with pytest.raises(ControlError) as unregistered_alias:
+        missing_mapping._configured_project_root(workspace.resolve(), "mncds")
+    assert unregistered_alias.value.code == "ENVIRONMENT_PROJECT_UNKNOWN"
+
+    duplicate = workspace / "mncds"
+    (duplicate / ".mncs").mkdir(parents=True)
+    (duplicate / ".mncs" / "project.json").write_text(
+        json.dumps({"repository": "mncds"}), encoding="utf-8",
+    )
+    subprocess.run(["git", "init", "--quiet", str(duplicate)], check=True)
+    with pytest.raises(ControlError) as ambiguous:
+        server._configured_project_root(workspace.resolve(), "mncds")
+    assert ambiguous.value.code == "ENVIRONMENT_PROJECT_UNKNOWN"
+
+
 def test_case_variant_project_grant_validates_native_worktree_with_manifest_identity(
     tmp_path: Path,
 ) -> None:

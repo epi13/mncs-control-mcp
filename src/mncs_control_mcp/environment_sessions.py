@@ -2263,6 +2263,7 @@ class EnvironmentService:
                                "repository selector must name one immediate project")
         identity, _ = resolve_workspace_project_identity(
             self._config.workspace_root, repository,
+            repository_directories=self._config.repositories,
         )
         return identity
 

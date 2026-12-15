@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import re
 import stat
+from collections.abc import Mapping
 from pathlib import Path
 
 from .errors import ControlError
@@ -16,8 +17,9 @@ _PROJECT_SELECTOR = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}")
 
 def project_repository_identity(
     project_root: Path, *, require_manifest: bool = False,
+    repository_directories: Mapping[str, str] | None = None,
 ) -> str:
-    """Read one bounded project manifest, retaining exact-name legacy roots."""
+    """Read one bounded manifest, allowing only its configured physical directory alias."""
     try:
         root = project_root.expanduser().resolve(strict=True)
     except OSError as error:
@@ -104,7 +106,24 @@ def project_repository_identity(
         raise ControlError(
             "ENVIRONMENT_DEFINITION_INVALID", "project manifest repository identity is invalid",
         )
-    if root.name.casefold() != repository.casefold():
+    configured_directory = (
+        repository_directories.get(repository)
+        if isinstance(repository_directories, Mapping) else None
+    )
+    if (configured_directory is not None
+            and (not isinstance(configured_directory, str)
+                 or not configured_directory
+                 or Path(configured_directory).name != configured_directory
+                 or configured_directory in {".", ".."}
+                 or "/" in configured_directory or "\\" in configured_directory)):
+        raise ControlError(
+            "ENVIRONMENT_DEFINITION_INVALID",
+            "configured repository directory alias must be one immediate directory",
+        )
+    accepted_directory_names = {repository.casefold()}
+    if isinstance(configured_directory, str):
+        accepted_directory_names.add(configured_directory.casefold())
+    if root.name.casefold() not in accepted_directory_names:
         raise ControlError(
             "ENVIRONMENT_WORKSPACE_ESCAPE",
             "project directory does not match its declared repository identity",
@@ -115,20 +134,41 @@ def project_repository_identity(
 
 def resolve_workspace_project_identity(
     workspace_root: Path, repository: str,
+    repository_directories: Mapping[str, str] | None = None,
 ) -> tuple[str, Path]:
-    """Resolve one immediate folder by case-insensitive name and exact manifest identity."""
+    """Resolve one immediate canonical or configured-alias folder by manifest identity."""
     if not isinstance(repository, str) or _PROJECT_SELECTOR.fullmatch(repository) is None:
         raise ControlError(
             "ENVIRONMENT_PROJECT_INVALID", "repository selector must name one immediate project",
         )
     try:
         root = workspace_root.expanduser().resolve(strict=True)
+        configured_directory = (
+            repository_directories.get(repository)
+            if isinstance(repository_directories, Mapping) else None
+        )
+        if configured_directory is not None and (
+            not isinstance(configured_directory, str)
+            or not configured_directory
+            or Path(configured_directory).name != configured_directory
+            or configured_directory in {".", ".."}
+            or "/" in configured_directory or "\\" in configured_directory
+        ):
+            raise ControlError(
+                "ENVIRONMENT_PROJECT_INVALID",
+                "configured repository directory alias must be one immediate directory",
+            )
+        directory_names = {repository.casefold()}
+        if isinstance(configured_directory, str):
+            directory_names.add(configured_directory.casefold())
         candidates = [
             child for child in root.iterdir()
-            if child.name.casefold() == repository.casefold()
+            if child.name.casefold() in directory_names
             and not child.is_symlink()
             and child.is_dir()
         ]
+    except ControlError:
+        raise
     except OSError as error:
         raise ControlError(
             "ENVIRONMENT_PROJECT_UNKNOWN", "configured workspace projects could not be inspected",
@@ -151,7 +191,9 @@ def resolve_workspace_project_identity(
             "repository selector is not an immediate real project directory",
         )
     identity = project_repository_identity(
-        project_root, require_manifest=project_root.name != repository,
+        project_root,
+        require_manifest=project_root.name.casefold() != repository.casefold(),
+        repository_directories=repository_directories,
     )
     if identity.casefold() != repository.casefold():
         raise ControlError(
