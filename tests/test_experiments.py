@@ -424,13 +424,19 @@ class ExperimentManagerTests(unittest.TestCase):
             self.config, runtime_factory=lambda _config: runtime, resume=False
         )
         accepted = manager.start({**self.spec, "max_turns": 1})
-        result = manager.result(str(accepted["experiment_id"]))
+        experiment_id = str(accepted["experiment_id"])
         deadline = time.monotonic() + 4
-        while result["state"] not in {"COMPLETED", "FAILED", "STOPPED"}:
+        while True:
+            status = manager.status(experiment_id)
+            if (status["state"] in {"COMPLETED", "FAILED", "STOPPED"}
+                    and not status["coordinator_live"]):
+                break
             if time.monotonic() >= deadline:
-                raise AssertionError("experiment did not fail after residency preparation")
+                raise AssertionError(
+                    "experiment did not finish residency finalization after preparation failed"
+                )
             time.sleep(0.02)
-            result = manager.result(str(accepted["experiment_id"]))
+        result = manager.result(experiment_id)
         self.assertEqual(result["state"], "FAILED")
         self.assertEqual(result["residency"]["leases"][0]["code"], "RESIDENCY_PREPARE_FAILED")
         self.assertEqual(runtime.submissions, [])
