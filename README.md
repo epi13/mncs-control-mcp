@@ -538,6 +538,15 @@ Explicit inspection views pass through without a second context compaction.
 The legacy string capability list and listed count remain, with separate total,
 omission, and availability counts. Session/principal/campaign selection is unchanged.
 
+`retire` exposes the existing lifecycle retirement operation through the same
+authenticated project context. It requires a repository identity and exactly
+one explicit branch or repository-relative worktree target. Send
+`dry_run: true` to inspect eligibility. A mutation requires `dry_run: false`
+and a caller-stable `request_id` so an interrupted response can be reconciled;
+Environment still checks project scope, session ownership, claims, canonical
+merge evidence, and current repository state before changing anything. The
+optional `squash_merge_commit` must be a full commit SHA proving a squash merge.
+
 These options require the matching Environment response-view implementation.
 Restart/reconnect the local Environment MCP bridge to load updated argument
 metadata and presentation code. The bridge emits new value options in equals

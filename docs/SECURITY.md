@@ -139,6 +139,14 @@ path accepts only explicit branch or worktree targets. A mutation requires an
 exact project grant, a repository equal to that grant's checkout, and the exact
 session selected by Environment continuation within the same protected
 execution. Worktree paths are mapped under that project before forwarding.
+The stable Environment MCP bridge exposes this path as `retire` with exactly
+one target per call and an explicit `dry_run` boolean. Mutations additionally
+require a caller-stable `request_id` for idempotent retry; the bridge forwards
+it as the authenticated Control RPC identity and keeps it unchanged when
+recovering an expired local grant. An optional squash-merge proof must be a
+full commit SHA. Branch and worktree eligibility, claim ownership, canonical
+merge state, and deletion safety remain enforced by Environment's retirement
+implementation.
 Repository scope admission uses an exact configured owner grant when adding a
 repository to a campaign. A campaign that already has write authority for a
 repository may also bind another registered checkout of that same repository;
