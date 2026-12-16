@@ -601,6 +601,70 @@ def test_scope_grant_rpc_requires_exact_campaign_approval_and_selected_project_g
     assert raised.value.code == "ENVIRONMENT_WORKSPACE_ESCAPE"
 
 
+def test_scope_grant_resolves_configured_alias_for_caller_and_target(
+    tmp_path: Path,
+) -> None:
+    workspace = tmp_path / "projects"
+    caller = workspace / "mncs-environment"
+    project = workspace / "machine-native-complexity-development-specification"
+    metadata = project / ".mncs"
+    caller.mkdir(parents=True)
+    (caller / ".git").mkdir()
+    metadata.mkdir(parents=True)
+    (project / ".git").mkdir()
+    (metadata / "project.json").write_text(
+        json.dumps({"repository": "mncds"}), encoding="utf-8",
+    )
+    approval = "user-approval:mncds-alias-scope-test"
+    server = EnvironmentRPCServer(
+        ControlConfig(
+            workspace_root=workspace,
+            repositories={
+                "mncds": "machine-native-complexity-development-specification",
+            },
+            sandbox_home=tmp_path / "home",
+            environment_rpc_socket=tmp_path / "rpc" / "environment.sock",
+            environment_scope_grants={
+                "cmp_mncds_alias_scope_test": {"mncds": approval},
+            },
+        ),
+        environment_service=SimpleNamespace(
+            state_dir=tmp_path / "state",
+            environment_path=tmp_path / "environment-source",
+        ),
+        policy=object(),
+    )
+    grant = _GrantRecord(
+        grant_id="mncds-alias-project-grant",
+        principal_id="principal-test",
+        host_root=project,
+        sandbox_root="/workspace/mncds",
+        scope="project",
+        uid=os.getuid(),
+        expires_at=time.monotonic() + 60,
+        token_file=tmp_path / "grant",
+        bound_session_id="ses_mncds_alias_scope_test",
+    )
+    args = [
+        "scope-grant", "ses_mncds_alias_scope_test",
+        "--campaign-id", "cmp_mncds_alias_scope_test",
+        "--repository", "mncds",
+        "--expected-authority-revision", "a" * 64,
+        "--approval-reference", approval,
+    ]
+
+    assert server._translate_argv(args, project, grant) == args
+
+    cross_project_grant = _GrantRecord(
+        **{
+            **grant.__dict__,
+            "host_root": caller,
+            "sandbox_root": "/workspace/mncs-environment",
+        },
+    )
+    assert server._translate_argv(args, caller, cross_project_grant) == args
+
+
 def test_scope_grant_binds_existing_project_checkout_without_second_approval(
     tmp_path: Path,
 ) -> None:
