@@ -25,13 +25,13 @@ TOKEN_RE = re.compile(r"[A-Za-z0-9_-]{32,128}")
 OPERATIONS = frozenset({
     "enter", "continuation", "inspect", "context", "health", "capabilities",
     "resume", "reconcile", "verify", "invoke", "checkpoint", "handoff", "complete", "claims",
-    "campaign_state", "environmental_capability", "session_updates", "artifact_read",
+    "campaign_state", "environmental_capability", "session_updates", "artifact_read", "retire",
     "store_generation", "scope_grant",
 })
 SESSION_OPERATIONS = frozenset({
     "inspect", "context", "health", "capabilities", "resume", "reconcile", "verify", "invoke",
     "checkpoint", "handoff", "complete", "claims", "campaign_state",
-    "environmental_capability", "session_updates", "artifact_read", "store_generation", "scope_grant",
+    "environmental_capability", "session_updates", "artifact_read", "retire", "store_generation", "scope_grant",
 })
 SESSION_SELECTOR_FIELDS = frozenset({"campaign_id", "task_identity", "session_id"})
 _RECOVERABLE_GRANT_MESSAGES = frozenset({
@@ -210,6 +210,10 @@ def _build_argv(
         },
         "handoff": {"session_id", "to", "notes", "blockers", "next"},
         "complete": {"session_id", "outcome", "retry_pending", "summary"},
+        "retire": {
+            "session_id", "repository", "branch", "worktree", "canonical",
+            "squash_merge_commit", "dry_run", "request_id",
+        },
         "claims": {
             "session_id", "mode", "repository", "claim_id", "offset", "limit",
             "reason", "ttl", "basis", "paths", "worktree", "branch",
@@ -535,6 +539,55 @@ def _build_argv(
             argv.extend(["--outcome", _string(outcome, "outcome", max_length=128)])
         if "summary" in values:
             argv.extend(["--summary", _string(values["summary"], "summary")])
+        return argv, True
+    if operation == "retire":
+        repository = _string(values.get("repository"), "repository", max_length=128)
+        if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}", repository):
+            raise ValueError("repository must be one registered repository identity")
+        branch = values.get("branch")
+        worktree = values.get("worktree")
+        if (branch is None) == (worktree is None):
+            raise ValueError("retire requires exactly one branch or worktree target")
+        dry_run = values.get("dry_run")
+        if type(dry_run) is not bool:
+            raise ValueError("retire requires an explicit dry_run boolean")
+        canonical = _string(values.get("canonical", "origin/main"), "canonical", max_length=256)
+        if (canonical.startswith("-") or canonical.startswith("/") or canonical.endswith("/")
+                or ".." in canonical or "@{" in canonical or "\\" in canonical
+                or any(char.isspace() for char in canonical)):
+            raise ValueError("canonical must be a safe Git ref")
+        argv = ["retire", session_id, "--repository", repository, "--canonical", canonical]
+        if branch is not None:
+            branch = _string(branch, "branch", max_length=256)
+            if (branch.startswith("-") or branch.startswith("/") or branch.endswith("/")
+                    or ".." in branch or "@{" in branch or "\\" in branch
+                    or any(char.isspace() for char in branch)):
+                raise ValueError("branch must be a safe Git ref")
+            argv.extend(["--branch", branch])
+        else:
+            worktree = _string(worktree, "worktree", max_length=1024)
+            path = PurePosixPath(worktree)
+            if (path.is_absolute() or "\\" in worktree
+                    or any(part in {"", ".", ".."} for part in worktree.split("/"))):
+                raise ValueError("worktree must be a repository-relative path without escapes")
+            argv.extend(["--worktree", worktree])
+        squash_merge_commit = values.get("squash_merge_commit")
+        if squash_merge_commit is not None:
+            squash_merge_commit = _string(
+                squash_merge_commit, "squash_merge_commit", max_length=64,
+            )
+            if not re.fullmatch(r"(?:[0-9a-fA-F]{40}|[0-9a-fA-F]{64})", squash_merge_commit):
+                raise ValueError("squash_merge_commit must be a full commit SHA")
+            argv.extend(["--squash-merge-commit", squash_merge_commit.lower()])
+        request_id = values.get("request_id")
+        if request_id is not None:
+            request_id = _string(request_id, "request_id", max_length=80)
+            if not re.fullmatch(r"req_[A-Za-z0-9_-]{1,76}", request_id):
+                raise ValueError("request_id must use the bounded req_ identity format")
+        if not dry_run and request_id is None:
+            raise ValueError("retire mutations require an explicit stable request_id")
+        if dry_run:
+            argv.append("--dry-run")
         return argv, True
     if operation == "claims":
         mode = claims_mode
@@ -1179,6 +1232,7 @@ class LocalEnvironmentMCP:
                     "preflight", "effect_repository",
                     "section", "compact",
                     "request_file", "input_artifact", "call",
+                    "canonical", "squash_merge_commit", "dry_run", "request_id",
                     *SESSION_SELECTOR_FIELDS,
                 })
                 selector_values = values
@@ -1210,6 +1264,9 @@ class LocalEnvironmentMCP:
                 values = arguments or {}
                 operation_values = values
             grant_refreshed_in_call = context.grant != grant_before_select
+            request_id = "req_" + secrets.token_hex(16)
+            if operation == "retire" and "request_id" in operation_values:
+                request_id = operation_values["request_id"]
             argv, uses_session = _build_argv(
                 operation, operation_values, context, project,
                 project_identity=context.repository_identity,
@@ -1218,7 +1275,7 @@ class LocalEnvironmentMCP:
                 raise ValueError("no authenticated session selected")
             request = {
                 "grant": context.grant,
-                "request_id": "req_" + secrets.token_hex(16),
+                "request_id": request_id,
                 "cwd": context.sandbox_cwd,
                 "argv": argv,
             }
@@ -1241,7 +1298,7 @@ class LocalEnvironmentMCP:
                         if selected_error is not None:
                             return self._response_error(selected_error)
                     request["grant"] = context.grant
-                    request["request_id"] = "req_" + secrets.token_hex(16)
+                    request["request_id"] = request_id
                     argv, uses_session = _build_argv(
                         operation, operation_values, context, project,
                         project_identity=context.repository_identity,
@@ -1291,7 +1348,7 @@ def main() -> None:
             "Enter or continue one configured MNCS project and perform a named, "
             "strictly validated Environment lifecycle operation. Supported operations "
             "include enter, continuation, inspect, context, health, capabilities, "
-            "resume, verify, checkpoint, handoff, complete, claims, campaign_state, "
+            "resume, verify, checkpoint, handoff, complete, claims, retire, campaign_state, "
             "environmental_capability, session_updates, artifact_read, store_generation, and owner-approved "
             "or campaign-writable scope_grant. environmental_capability is a bounded, read-only interpretation "
             "of authenticated campaign evidence. session_updates is a read-only classified event delta for the selected session. "

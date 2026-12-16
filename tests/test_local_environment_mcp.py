@@ -68,6 +68,150 @@ def test_stable_tool_maps_only_named_environment_operations() -> None:
         )
 
 
+def test_retire_operation_is_exact_typed_and_requires_explicit_mutation_identity() -> None:
+    context = _ProjectContext("secret", "/workspace/mncs-store")
+    context.selected_session_id = "ses_selected"
+    merge_commit = "a" * 40
+
+    argv, selected = _build_argv(
+        "retire",
+        {
+            "session_id": "ses_selected",
+            "repository": "mncs-store",
+            "worktree": ".worktrees/domain-index-incremental-20261216",
+            "canonical": "origin/main",
+            "squash_merge_commit": merge_commit,
+            "dry_run": True,
+        },
+        context,
+        "mncs-store",
+    )
+
+    assert selected is True
+    assert argv == [
+        "retire", "ses_selected", "--repository", "mncs-store",
+        "--canonical", "origin/main", "--worktree",
+        ".worktrees/domain-index-incremental-20261216",
+        "--squash-merge-commit", merge_commit, "--dry-run",
+    ]
+
+    mutation, _selected = _build_argv(
+        "retire",
+        {
+            "session_id": "ses_selected",
+            "repository": "mncs-store",
+            "branch": "campaign/store-domain-index-incremental-20261216",
+            "dry_run": False,
+            "request_id": "req_store_branch_retire",
+        },
+        context,
+        "mncs-store",
+    )
+    assert mutation == [
+        "retire", "ses_selected", "--repository", "mncs-store",
+        "--canonical", "origin/main", "--branch",
+        "campaign/store-domain-index-incremental-20261216",
+    ]
+
+    for invalid in (
+        {"branch": "campaign/clean", "worktree": ".worktrees/clean", "dry_run": True},
+        {"worktree": "../outside", "dry_run": True},
+        {"worktree": "/tmp/outside", "dry_run": True},
+        {"branch": "campaign/clean", "dry_run": False},
+        {"branch": "campaign/clean"},
+    ):
+        values = {"repository": "mncs-store", "session_id": "ses_selected", **invalid}
+        with pytest.raises(ValueError):
+            _build_argv("retire", values, context, "mncs-store")
+
+
+def test_retire_uses_caller_request_identity_for_reconciliation(monkeypatch) -> None:
+    context = _ProjectContext("secret", "/workspace/mncs-store")
+    context.selected_session_id = "ses_selected"
+    bridge = LocalEnvironmentMCP()
+    monkeypatch.setattr(bridge, "_context", lambda _project, _cwd: context)
+    monkeypatch.setattr(bridge, "_select_session", lambda *_args, **_kwargs: None)
+    calls = []
+
+    def rpc(_socket, request):
+        calls.append(request)
+        return {
+            "ok": True,
+            "result": {
+                "exit_code": 0,
+                "stdout": json.dumps({"completion_status": "completed", "dry_run": False}),
+            },
+        }
+
+    monkeypatch.setattr(local_environment_mcp, "_rpc", rpc)
+    response = bridge.invoke(
+        "mncs-store",
+        "retire",
+        {
+            "session_id": "ses_selected",
+            "repository": "mncs-store",
+            "branch": "campaign/store-domain-index-incremental-20261216",
+            "dry_run": False,
+            "request_id": "req_retire_store_worktree",
+        },
+    )
+
+    assert response["ok"] is True
+    assert calls[0]["request_id"] == "req_retire_store_worktree"
+    assert "request_id" not in calls[0]["argv"]
+    assert calls[0]["argv"][0] == "retire"
+    assert "--dry-run" not in calls[0]["argv"]
+
+
+def test_retire_retry_preserves_request_identity_after_grant_refresh(monkeypatch) -> None:
+    context = _ProjectContext(
+        "grant-1", "/workspace/mncs-store", selected_session_id="ses_selected",
+        grant_session_bound=True,
+    )
+    bridge = LocalEnvironmentMCP()
+    monkeypatch.setattr(bridge, "_context", lambda _project, _cwd: context)
+
+    def reselect(_context, _project, values, _cwd, **_kwargs):
+        context.selected_session_id = values.get("session_id") or "ses_selected"
+        context.grant_session_bound = True
+        return None
+
+    monkeypatch.setattr(bridge, "_select_session", reselect)
+    monkeypatch.setattr(
+        bridge, "_refresh_context",
+        lambda _project, _cwd, selected: setattr(selected, "grant", "refreshed-grant"),
+    )
+    calls = []
+
+    def rpc(_socket, request):
+        calls.append(dict(request))
+        if len(calls) == 1:
+            return {"ok": False, "error": {
+                "code": "ENVIRONMENT_AUTHORITY_DENIED",
+                "message": "Environment capability is expired or unknown",
+            }}
+        return {"ok": True, "result": {"exit_code": 0, "stdout": "{}"}}
+
+    monkeypatch.setattr(local_environment_mcp, "_rpc", rpc)
+    response = bridge.invoke(
+        "mncs-store",
+        "retire",
+        {
+            "session_id": "ses_selected",
+            "repository": "mncs-store",
+            "branch": "campaign/store-domain-index-incremental-20261216",
+            "dry_run": False,
+            "request_id": "req_retire_store_worktree",
+        },
+    )
+
+    assert response["ok"] is True, response
+    assert len(calls) == 2
+    assert [request["request_id"] for request in calls] == [
+        "req_retire_store_worktree", "req_retire_store_worktree",
+    ]
+
+
 def test_capability_preflight_is_typed_session_scoped_advice(monkeypatch) -> None:
     from mncs_control_mcp.environment_rpc import _requires_selected_session_for_mutation
     context = _ProjectContext("secret", "/workspace/mncs-environment")
