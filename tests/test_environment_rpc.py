@@ -19,7 +19,7 @@ from unittest import mock
 import pytest
 
 from mncs_control_mcp import environment_rpc as environment_rpc_module
-from mncs_control_mcp.config import ControlConfig
+from mncs_control_mcp.config import DEFAULT_REPOSITORIES, ControlConfig
 from mncs_control_mcp.environment_rpc import (
     MAX_ARGUMENT_BYTES,
     MAX_RESPONSE_BYTES,
@@ -28,6 +28,7 @@ from mncs_control_mcp.environment_rpc import (
     _GrantRecord,
 )
 from mncs_control_mcp.errors import ControlError
+from mncs_control_mcp.project_identity import resolve_workspace_project_identity
 
 
 def test_environment_pythonpath_includes_only_a_present_configured_rights_package(
@@ -7766,6 +7767,54 @@ def test_configured_repository_directory_alias_resolves_by_manifest_identity(
     with pytest.raises(ControlError) as ambiguous:
         server._configured_project_root(workspace.resolve(), "mncds")
     assert ambiguous.value.code == "ENVIRONMENT_PROJECT_UNKNOWN"
+
+
+@pytest.mark.parametrize(
+    ("repository", "directory", "legacy_alias"),
+    [
+        ("mncs", "machine-native-complexity-standard", "standard"),
+        ("mncs-commons", "MNCS-Commons", "commons"),
+    ],
+)
+def test_canonical_identity_resolves_with_legacy_role_alias(
+    tmp_path: Path, repository: str, directory: str, legacy_alias: str,
+) -> None:
+    workspace = tmp_path / "projects"
+    project = workspace / directory
+    metadata = project / ".mncs"
+    metadata.mkdir(parents=True)
+    (metadata / "project.json").write_text(
+        json.dumps({"repository": repository}), encoding="utf-8",
+    )
+    repositories = {
+        repository: directory,
+        legacy_alias: directory,
+    }
+
+    identity, resolved = resolve_workspace_project_identity(
+        workspace.resolve(), repository,
+        repository_directories=repositories,
+    )
+    assert (identity, resolved) == (repository, project.resolve())
+
+    identity, resolved = resolve_workspace_project_identity(
+        workspace.resolve(), legacy_alias,
+        repository_directories=repositories,
+    )
+    assert (identity, resolved) == (repository, project.resolve())
+
+    identity, resolved = resolve_workspace_project_identity(
+        workspace.resolve(), directory,
+        repository_directories=repositories,
+    )
+    assert (identity, resolved) == (repository, project.resolve())
+
+
+def test_default_control_registry_includes_canonical_and_role_aliases() -> None:
+    assert DEFAULT_REPOSITORIES["mncs"] == "machine-native-complexity-standard"
+    assert DEFAULT_REPOSITORIES["standard"] == "machine-native-complexity-standard"
+    assert DEFAULT_REPOSITORIES["mncs-commons"] == "MNCS-Commons"
+    assert DEFAULT_REPOSITORIES["commons"] == "MNCS-Commons"
 
 
 def test_case_variant_project_grant_validates_native_worktree_with_manifest_identity(
