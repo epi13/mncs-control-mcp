@@ -102,6 +102,8 @@ def _requires_selected_session_for_mutation(command: str, argv: list[Any]) -> bo
         return has_target and not _has_option(argv, "--dry-run")
     if command == "capabilities":
         return _has_option(argv, "--preflight")
+    if command == "projections":
+        return _has_option(argv, "--apply")
     return False
 
 
@@ -782,6 +784,8 @@ class EnvironmentRPCServer:
             return None
         if command == "capabilities" and _has_option(argv, "--preflight"):
             # Advice can append existing authority/preflight observations.
+            return None
+        if command == "projections" and _has_option(argv, "--apply"):
             return None
         simple = {
             "inspect": "session.inspect",
@@ -1593,7 +1597,10 @@ class EnvironmentRPCServer:
         if command == "updates":
             self._authorize_session_updates_argv(argv, record)
         if command == "projections":
-            self._authorize_environmental_capability_projection_argv(argv, record)
+            if _has_option(argv, "--apply"):
+                self._authorize_project_projection_apply_argv(argv, record)
+            else:
+                self._authorize_environmental_capability_projection_argv(argv, record)
         if command == "artifact-read":
             allowed_artifacts = {
                 ("mncs-compiler:native-application-build",
@@ -2811,6 +2818,35 @@ class EnvironmentRPCServer:
                 )
             seen.add(option)
             index += 2
+
+    def _authorize_project_projection_apply_argv(
+        self, argv: list[str], record: _GrantRecord,
+    ) -> None:
+        """Expose one exact projection application for the selected project session."""
+        if (len(argv) != 4
+                or argv[0] != "projections"
+                or not re.fullmatch(r"ses_[A-Za-z0-9_-]{1,120}", argv[1])
+                or argv[2] != "--apply"
+                or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:/@-]{0,255}", argv[3])):
+            raise ControlError(
+                "ENVIRONMENT_RPC_INVALID_REQUEST",
+                "projection application requires one exact projection identity and no other arguments",
+            )
+        if record.scope != "project":
+            raise ControlError(
+                "ENVIRONMENT_AUTHORITY_DENIED",
+                "projection application requires an authenticated project grant",
+            )
+        if record.bound_session_id != argv[1]:
+            raise ControlError(
+                "ENVIRONMENT_AUTHORITY_DENIED",
+                "projection application requires this project's selected session",
+                details={
+                    "session_id": argv[1],
+                    "selected_session_id": record.bound_session_id,
+                    "next": "run project continuation and select its exact session",
+                },
+            )
 
     def _authorize_environmental_capability_projection_argv(
         self, argv: list[str], record: _GrantRecord,
