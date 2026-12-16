@@ -353,6 +353,41 @@ def test_environmental_capability_bridge_accepts_bounded_history_pages(
     ]
 
 
+def test_projection_apply_maps_one_exact_declared_projection(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    bridge = LocalEnvironmentMCP()
+    context = _ProjectContext("secret", "/workspace/mncs-atlas")
+    context.selected_session_id = "ses_selected"
+    captured: list[dict] = []
+
+    monkeypatch.setattr(bridge, "_context", lambda _project, _cwd: context)
+    monkeypatch.setattr(
+        local_environment_mcp,
+        "_rpc",
+        lambda _socket, request: captured.append(request) or {
+            "ok": True,
+            "result": {"exit_code": 0, "stdout": "{}", "stderr": ""},
+        },
+    )
+
+    response = bridge.invoke(
+        "mncs-atlas", "projections", {"projection": "mncs-atlas:registry"},
+    )
+
+    assert response["ok"] is True
+    assert captured[0]["argv"] == [
+        "projections", "ses_selected", "--apply", "mncs-atlas:registry",
+    ]
+
+    for projection in ("", "../README.md", "mncs-atlas:registry --watch 1"):
+        with pytest.raises(ValueError, match="projection"):
+            _build_argv(
+                "projections", {"session_id": "ses_selected", "projection": projection},
+                context, "mncs-atlas",
+            )
+
+
 def test_session_updates_maps_to_a_read_only_selected_session_delta() -> None:
     context = _ProjectContext("secret", "/workspace/mncs-environment")
     context.selected_session_id = "ses_selected"

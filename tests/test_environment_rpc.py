@@ -6251,6 +6251,65 @@ def test_environmental_capability_projection_is_bounded_session_read_and_observe
     assert len(observations) == 1
 
 
+def test_project_projection_apply_is_one_selected_session_mutation(
+    tmp_path: Path,
+) -> None:
+    workspace = tmp_path / "projects"
+    project = workspace / "mncs-atlas"
+    project.mkdir(parents=True)
+    server = object.__new__(EnvironmentRPCServer)
+    server.config = ControlConfig(
+        workspace_root=workspace,
+        repositories={"atlas": "mncs-atlas"},
+        sandbox_home=tmp_path / "home",
+        environment_rpc_socket=tmp_path / "rpc" / "environment.sock",
+    )
+    grant = _GrantRecord(
+        grant_id="project-projection-apply-grant",
+        principal_id="principal-agent",
+        host_root=project,
+        sandbox_root="/workspace/mncs-atlas",
+        scope="project",
+        uid=0,
+        expires_at=time.monotonic() + 60,
+        token_file=tmp_path / "grant",
+        bound_session_id="ses_atlas",
+    )
+    argv = ["projections", "ses_atlas", "--apply", "mncs-atlas:registry"]
+
+    assert environment_rpc_module._requires_selected_session_for_mutation(
+        "projections", argv,
+    )
+    assert EnvironmentRPCServer._read_only_operation_identity(argv) is None
+    translated = server._translate_argv(argv, project, grant)
+    assert translated[-len(argv):] == argv
+
+    invalid_argvs = (
+        ["projections", "ses_atlas", "--apply", "../README.md"],
+        ["projections", "ses_atlas", "--apply", "mncs-atlas:registry", "--watch", "1"],
+        ["projections", "ses_atlas", "--apply", "mncs-atlas:registry",
+         "--interpret", "capabilities"],
+        ["projections", "ses_other", "--apply", "mncs-atlas:registry"],
+    )
+    for invalid_argv in invalid_argvs:
+        with pytest.raises(ControlError):
+            server._translate_argv(invalid_argv, project, grant)
+
+    workspace_grant = _GrantRecord(
+        grant_id="workspace-projection-apply-grant",
+        principal_id="principal-agent",
+        host_root=workspace,
+        sandbox_root="/workspace",
+        scope="workspace",
+        uid=0,
+        expires_at=time.monotonic() + 60,
+        token_file=tmp_path / "workspace-grant",
+        bound_session_id="ses_atlas",
+    )
+    with pytest.raises(ControlError):
+        server._translate_argv(argv, project, workspace_grant)
+
+
 def test_project_rpc_invokes_only_its_fixed_verification_capabilities(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:

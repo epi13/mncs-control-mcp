@@ -25,13 +25,13 @@ TOKEN_RE = re.compile(r"[A-Za-z0-9_-]{32,128}")
 OPERATIONS = frozenset({
     "enter", "continuation", "inspect", "context", "health", "capabilities",
     "resume", "reconcile", "verify", "invoke", "checkpoint", "handoff", "complete", "claims",
-    "campaign_state", "environmental_capability", "session_updates", "artifact_read", "retire",
+    "campaign_state", "environmental_capability", "projections", "session_updates", "artifact_read", "retire",
     "store_generation", "scope_grant",
 })
 SESSION_OPERATIONS = frozenset({
     "inspect", "context", "health", "capabilities", "resume", "reconcile", "verify", "invoke",
     "checkpoint", "handoff", "complete", "claims", "campaign_state",
-    "environmental_capability", "session_updates", "artifact_read", "retire", "store_generation", "scope_grant",
+    "environmental_capability", "projections", "session_updates", "artifact_read", "retire", "store_generation", "scope_grant",
 })
 SESSION_SELECTOR_FIELDS = frozenset({"campaign_id", "task_identity", "session_id"})
 _RECOVERABLE_GRANT_MESSAGES = frozenset({
@@ -224,6 +224,7 @@ def _build_argv(
             "session_id", "history_pages", "evidence_offset", "evidence_limit",
             "session_event_before_sequence", "session_event_limit",
         },
+        "projections": {"session_id", "projection"},
         "session_updates": {"session_id", "since"},
         "artifact_read": {"session_id", "capability", "binding_id", "path"},
         "store_generation": {"session_id"},
@@ -702,6 +703,11 @@ def _build_argv(
                 )
             argv.extend(["--session-event-before-sequence", str(number)])
         return argv, True
+    if operation == "projections":
+        projection = _string(values.get("projection"), "projection", max_length=256)
+        if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:/@-]{0,255}", projection):
+            raise ValueError("projection must be one exact declared projection identity")
+        return ["projections", session_id, "--apply", projection], True
     if operation == "session_updates":
         argv = ["updates", session_id]
         if "since" in values:
@@ -1226,7 +1232,7 @@ class LocalEnvironmentMCP:
                     "expected_authority_revision", "approval_reference",
                     "since",
                     "checkout_path", "workspace_checkout",
-                    "history_pages", "evidence_offset", "evidence_limit",
+                    "history_pages", "evidence_offset", "evidence_limit", "projection",
                     "session_event_before_sequence", "session_event_limit",
                     "capability", "binding_id", "path",
                     "preflight", "effect_repository",
@@ -1349,9 +1355,10 @@ def main() -> None:
             "strictly validated Environment lifecycle operation. Supported operations "
             "include enter, continuation, inspect, context, health, capabilities, "
             "resume, verify, checkpoint, handoff, complete, claims, retire, campaign_state, "
-            "environmental_capability, session_updates, artifact_read, store_generation, and owner-approved "
+            "environmental_capability, projections, session_updates, artifact_read, store_generation, and owner-approved "
             "or campaign-writable scope_grant. environmental_capability is a bounded, read-only interpretation "
             "of authenticated campaign evidence. session_updates is a read-only classified event delta for the selected session. "
+            "projections applies one exact declared projection through Environment's live claim and reconciliation gates. "
             "Resume revalidates the selected "
             "session. Verify runs one already-bound project verification capability "
             "with its descriptor's fixed arguments and selected project authority. "
