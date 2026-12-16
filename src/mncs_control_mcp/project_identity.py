@@ -196,9 +196,23 @@ def resolve_workspace_project_identity(
         repository_directories=repository_directories,
     )
     if identity.casefold() != repository.casefold():
-        raise ControlError(
-            "ENVIRONMENT_WORKSPACE_ESCAPE",
-            "configured project directory does not match its canonical repository identity",
-            details={"repository": repository, "path": str(project_root)},
+        canonical_directory = (
+            repository_directories.get(identity)
+            if isinstance(repository_directories, Mapping) else None
         )
+        selected_directory = repository.casefold() == project_root.name.casefold()
+        selected_alias = (
+            isinstance(configured_directory, str)
+            and configured_directory.casefold() == project_root.name.casefold()
+        )
+        canonical_registration_matches = (
+            isinstance(canonical_directory, str)
+            and canonical_directory.casefold() == project_root.name.casefold()
+        )
+        if not ((selected_directory or selected_alias) and canonical_registration_matches):
+            raise ControlError(
+                "ENVIRONMENT_WORKSPACE_ESCAPE",
+                "configured project directory does not match its canonical repository identity",
+                details={"repository": repository, "path": str(project_root)},
+            )
     return identity, project_root
