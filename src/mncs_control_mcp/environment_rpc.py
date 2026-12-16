@@ -3417,7 +3417,13 @@ class EnvironmentRPCServer:
                 "repository scope admission requires a project grant",
             )
         caller_repository = self._project_repository(record, cwd=working_directory)
-        if project_root != workspace_root / caller_repository:
+        caller_identity, configured_caller_root = resolve_workspace_project_identity(
+            workspace_root,
+            caller_repository,
+            repository_directories=self.config.repositories,
+        )
+        if (caller_identity.casefold() != caller_repository.casefold()
+                or project_root != configured_caller_root):
             raise ControlError(
                 "ENVIRONMENT_WORKSPACE_ESCAPE",
                 "repository scope admission project identity does not match its configured checkout",
@@ -3490,18 +3496,38 @@ class EnvironmentRPCServer:
             # session. It identifies a checkout binding, not a user approval.
             approval_reference = checkout_binding_reference
             campaign_writable_checkout = True
-        target = workspace_root / repository_name
-        if target.is_symlink():
+        target_directory = self.config.repositories.get(
+            repository_name, repository_name,
+        )
+        if (isinstance(target_directory, str)
+                and target_directory
+                and Path(target_directory).name == target_directory
+                and target_directory not in {".", ".."}
+                and "/" not in target_directory
+                and "\\" not in target_directory
+                and (workspace_root / target_directory).is_symlink()):
             raise ControlError(
-                "ENVIRONMENT_WORKSPACE_ESCAPE", "scope admission target cannot be a symbolic link"
+                "ENVIRONMENT_WORKSPACE_ESCAPE",
+                "scope admission target cannot be a symbolic link",
             )
         try:
-            resolved_target = target.resolve(strict=True)
-        except OSError as error:
-            raise ControlError(
-                "ENVIRONMENT_WORKSPACE_MISSING", "scope admission target is unavailable"
-            ) from error
-        if (resolved_target.parent != workspace_root or not resolved_target.is_dir()
+            target_identity, resolved_target = resolve_workspace_project_identity(
+                workspace_root,
+                repository_name,
+                repository_directories=self.config.repositories,
+            )
+        except ControlError as error:
+            if (error.code == "ENVIRONMENT_PROJECT_UNKNOWN"
+                    and isinstance(error.details, dict)
+                    and error.details.get("matches") == 0):
+                raise ControlError(
+                    "ENVIRONMENT_WORKSPACE_MISSING",
+                    "scope admission target is unavailable",
+                    details={"repository": repository_name},
+                ) from error
+            raise
+        if (target_identity.casefold() != repository_name.casefold()
+                or resolved_target.parent != workspace_root
                 or not ((resolved_target / ".git").is_dir()
                         or (resolved_target / ".git").is_file())):
             raise ControlError(
