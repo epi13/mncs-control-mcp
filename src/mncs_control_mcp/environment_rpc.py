@@ -1949,10 +1949,14 @@ class EnvironmentRPCServer:
                         if not self._project_entry_scope_is_authorized(
                             definition, definition_path, repositories, record,
                             self.config.repositories,
+                            owner_grants=self.config.environment_scope_grants,
+                            campaign_id=self._single_option_value(
+                                translated, "--campaign-id",
+                            ),
                         ):
                             raise ControlError(
                                 "ENVIRONMENT_AUTHORITY_DENIED",
-                                "project-scoped Environment entry may select only its granted repository and declared protected toolchains",
+                                "project-scoped Environment entry may select only its granted repository, explicitly owner-granted writable siblings, and declared protected toolchains",
                                 details={"repository": record.host_root.name},
                             )
                         if definition.get("workspace_root", ".") not in (None, "", "."):
@@ -2157,14 +2161,17 @@ class EnvironmentRPCServer:
         repositories: Any,
         record: _GrantRecord,
         repository_directories: Any = None,
+        *,
+        owner_grants: Any = None,
+        campaign_id: str | None = None,
     ) -> bool:
-        """Allow project entry within its own checkout and declared toolchains.
+        """Allow project entry within its own checkout and exact scoped extras.
 
-        A project grant remains the only writable repository. Extra workspace
-        roots are read-only and allowed only when the project's own capability
-        declarations consume them as toolchains and its Environment intent
-        marks every one protected. Explicit campaign roots inside the granted
-        checkout are allowed only when they contain that checkout alone.
+        Extra protected roots remain read-only toolchains declared by the
+        project's own capability metadata. Extra writable roots require both
+        explicit Work Intent membership and an exact repository grant for the
+        selected campaign. Explicit campaign roots inside the granted checkout
+        are allowed only when they contain that checkout alone.
         """
         try:
             repository = project_repository_identity(
@@ -2173,40 +2180,71 @@ class EnvironmentRPCServer:
             )
         except ControlError:
             return False
-        if (not isinstance(definition, dict)
-                or not isinstance(definition_path, Path)):
+        if not isinstance(definition, dict) or not isinstance(definition_path, Path):
             return False
         scope = definition.get("workspace_scope")
         intent = definition.get("intent")
         if isinstance(scope, dict) and scope.get("kind") == "campaign":
             return EnvironmentRPCServer._project_campaign_root_is_authorized(
-                definition, definition_path, repository, record.host_root,
+                definition,
+                definition_path,
+                repository,
+                record.host_root,
                 repository_directories,
             )
         if repositories == [repository]:
             return True
         if not isinstance(scope, dict) or not isinstance(intent, dict):
             return False
-        if (not isinstance(repositories, list)
-                or len(repositories) > 32
-                or any(not isinstance(item, str) or not item for item in repositories)):
+        if (
+            not isinstance(repositories, list)
+            or len(repositories) > 32
+            or any(not isinstance(item, str) or not item for item in repositories)
+        ):
             return False
         if len(set(repositories)) != len(repositories):
             return False
-        if (not isinstance(scope, dict) or scope.get("kind") != "workspace"
-                or not isinstance(intent, dict)
-                or intent.get("repositories") != [repository]):
+        if (
+            not isinstance(scope, dict)
+            or scope.get("kind") != "workspace"
+            or not isinstance(intent, dict)
+        ):
             return False
         selected = set(repositories)
         extras = selected - {repository}
         if repository not in selected or not extras:
             return False
-        protected = intent.get("protected_repositories")
-        if (not isinstance(protected, list)
-                or any(not isinstance(item, str) or not item for item in protected)
-                or len(set(protected)) != len(protected)
-                or set(protected) != extras):
+        intent_repositories = intent.get("repositories")
+        if (
+            not isinstance(intent_repositories, list)
+            or not intent_repositories
+            or len(set(item for item in intent_repositories if isinstance(item, str)))
+            != len(intent_repositories)
+            or any(not isinstance(item, str) or not item for item in intent_repositories)
+            or repository not in intent_repositories
+        ):
             return False
+        writable_extras = set(intent_repositories) - {repository}
+        protected = intent.get("protected_repositories")
+        if (
+            not isinstance(protected, list)
+            or any(not isinstance(item, str) or not item for item in protected)
+            or len(set(protected)) != len(protected)
+            or writable_extras & set(protected)
+            or writable_extras | set(protected) != extras
+        ):
+            return False
+
+        if writable_extras:
+            campaign_approvals = (
+                owner_grants.get(campaign_id)
+                if isinstance(owner_grants, dict) and isinstance(campaign_id, str)
+                else None
+            )
+            if not isinstance(campaign_approvals, dict) or not writable_extras <= set(
+                campaign_approvals
+            ):
+                return False
 
         project_root = definition_path.parent.parent
         manifest_path = project_root / ".mncs" / "project.json"
@@ -2241,7 +2279,25 @@ class EnvironmentRPCServer:
                 if isinstance(toolchain_repository, str) and toolchain_repository:
                     declared_toolchains.add(toolchain_repository)
         declared_toolchains.discard(repository)
-        return extras <= declared_toolchains
+        return set(protected) <= declared_toolchains
+
+    @staticmethod
+    def _single_option_value(argv: list[str], option: str) -> str | None:
+        """Return one unambiguous option value from a validated argv vector."""
+        values: list[str] = []
+        index = 0
+        while index < len(argv):
+            item = argv[index]
+            if item == option:
+                if index + 1 >= len(argv):
+                    return None
+                values.append(argv[index + 1])
+                index += 2
+                continue
+            if item.startswith(option + "="):
+                values.append(item[len(option) + 1 :])
+            index += 1
+        return values[0] if len(values) == 1 and values[0] else None
 
     @staticmethod
     def _project_campaign_root_is_authorized(
@@ -6356,6 +6412,7 @@ class EnvironmentRPCServer:
     def _project_environment_identity(
         self, record: _GrantRecord, repository: str,
         *, working_checkout: dict[str, str] | None = None,
+        campaign_id: str | None = None,
     ) -> tuple[str, str] | None:
         """Resolve one repository's owner-controlled Environment definition.
 
@@ -6482,6 +6539,8 @@ class EnvironmentRPCServer:
             self._project_entry_scope_is_authorized(
                 definition, definition_path, repositories, record,
                 self.config.repositories,
+                owner_grants=self.config.environment_scope_grants,
+                campaign_id=campaign_id,
             )
             if record.scope == "project"
             else isinstance(scope, dict) and repositories == [repository]
@@ -6490,8 +6549,8 @@ class EnvironmentRPCServer:
                 or definition.get("workspace_root", ".") not in (None, "", ".")):
             raise ControlError(
                 "ENVIRONMENT_AUTHORITY_DENIED",
-                "continuation definition may select only its granted repository "
-                "and declared protected toolchains",
+                "continuation definition may select only its granted repository, "
+                "explicitly owner-granted writable siblings, and declared protected toolchains",
                 details={"repository": repository},
             )
 
@@ -6784,10 +6843,18 @@ class EnvironmentRPCServer:
                 selection_basis = "authenticated-task-selector"
         if selector is None and derive_project_context:
             if project_checkout is None:
-                selector = self._project_environment_identity(record, repository)
+                selector = self._project_environment_identity(
+                    record, repository,
+                    campaign_id=(capsule.get("campaign_id")
+                                 if isinstance(capsule.get("campaign_id"), str)
+                                 else None),
+                )
             else:
                 selector = self._project_environment_identity(
                     record, repository, working_checkout=project_checkout,
+                    campaign_id=(capsule.get("campaign_id")
+                                 if isinstance(capsule.get("campaign_id"), str)
+                                 else None),
                 )
         linked_checkout = (
             project_checkout is not None
@@ -7690,6 +7757,7 @@ class EnvironmentRPCServer:
         if session_id is None and isinstance(project_checkout, dict):
             project_context = self._project_environment_identity(
                 record, project, working_checkout=project_checkout,
+                campaign_id=campaign_id,
             )
 
         if getattr(self.environment_service, "authenticated_principal_id", None) != record.principal_id:
