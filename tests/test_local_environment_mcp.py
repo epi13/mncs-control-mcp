@@ -878,6 +878,40 @@ def test_claim_target_maps_an_absolute_checkout_from_another_project_by_workspac
     ]
 
 
+def test_claim_target_maps_mixed_case_repository_checkout_by_workspace_identity(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    workspace = tmp_path / "Projects"
+    workspace.mkdir()
+    checkout = workspace / "MNCS-Commons" / ".worktrees" / "native-policy"
+    checkout.mkdir(parents=True)
+    monkeypatch.setattr(
+        local_environment_mcp,
+        "load_config",
+        lambda: SimpleNamespace(workspace_root=workspace),
+    )
+    context = _ProjectContext("secret", "/workspace/mncs-commons")
+    context.selected_session_id = "ses_selected"
+
+    argv, selected = _build_argv(
+        "claims",
+        {
+            "mode": "acquire",
+            "repository": "mncs-commons",
+            "worktree": str(checkout),
+            "branch": "feat/native-remediation-policy",
+        },
+        context,
+        "mncs-commons",
+    )
+
+    assert selected is True
+    assert argv[-4:] == [
+        "--worktree", "/workspace/MNCS-Commons/.worktrees/native-policy",
+        "--branch", "feat/native-remediation-policy",
+    ]
+
+
 def test_claim_target_rejects_absolute_escape_and_symlinked_checkout(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
