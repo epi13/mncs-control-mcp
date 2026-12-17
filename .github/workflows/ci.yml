@@ -12,6 +12,12 @@ jobs:
         python-version: ["3.11", "3.12", "3.13"]
     steps:
       - uses: actions/checkout@v7
+      - uses: actions/checkout@v7
+        with:
+          repository: epi13/machine-native-complexity-standard
+          ref: 43a87948ee909273a56b2ea8f79d342de27556c3
+          path: mncs
+          persist-credentials: false
       - uses: actions/setup-python@v7
         with:
           python-version: ${{ matrix.python-version }}
@@ -22,6 +28,8 @@ jobs:
       - run: uv lock --check
       - run: python -m pip install -e '.[dev]'
       - run: pytest
+        env:
+          MNCS_STANDARD_ROOT: ${{ github.workspace }}/mncs
       - run: ruff check .
       - run: python -m compileall -q src
       - run: git diff --check

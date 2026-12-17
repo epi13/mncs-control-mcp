@@ -1,7 +1,7 @@
 {
  "schema_version": "mncs-family.repository-manifest/v0alpha1",
  "repository": "mncs-control-mcp",
- "revision": 3,
+ "revision": 4,
  "manifest_location": "in-repository",
  "authority": {
   "note": "Control-mcp owns the protected workspace MCP boundary (filesystem, terminal, Git, project-management, tooling, MNCS orchestration), deterministic worktree preparation, and the authenticated Environment campaign lookup transport; Environment owns session semantics and Store owns persistence."
@@ -43,7 +43,18 @@
     ]
    }
   ],
-  "consumes": [],
+  "consumes": [
+   {
+    "contract": "mncs.repository-manifest-format",
+    "envelope": {"op": "exact", "version": "0alpha1"},
+    "required": true,
+    "evidence_refs": [
+     "tests/test_standard_manifest_conformance.py",
+     ".github/workflows/ci.yml"
+    ],
+    "notes": "Control validates its own registered project manifest against the Standard-owned schema."
+   }
+  ],
   "tests": [
    {
     "test": "control-mcp-tests",
@@ -59,6 +70,19 @@
       "pytest"
      ],
      "timeout_seconds": 600
+    }
+   },
+   {
+    "test": "standard-manifest-conformance",
+    "covers": ["mncs.repository-manifest-format"],
+    "obligation": "consumer-compatibility",
+    "invalidation_dependencies": [".mncs/project.json", "tests/test_standard_manifest_conformance.py"],
+    "command": {
+     "argv": ["python3", "-m", "pytest", "tests/test_standard_manifest_conformance.py"],
+     "timeout_seconds": 120,
+     "toolchains": {
+      "MNCS_STANDARD_ROOT": {"repository": "mncs", "path": "."}
+     }
     }
    }
   ]

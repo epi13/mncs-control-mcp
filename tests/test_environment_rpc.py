@@ -4422,7 +4422,7 @@ def test_project_session_mutations_require_exact_continuation_selection(
     server._grants[hashlib.sha256(token.encode()).hexdigest()] = record
     monkeypatch.setattr(
         server, "_project_environment_identity",
-        lambda _record, _repository: ("env_selected", str(workspace)),
+        lambda _record, _repository, **_kwargs: ("env_selected", str(workspace)),
     )
     authorized_sessions: list[str] = []
     monkeypatch.setattr(
@@ -9848,3 +9848,89 @@ def test_project_entry_accepts_only_protected_declared_test_toolchains(tmp_path)
     assert not check(definition, definition_path, ["mncs-language", "mncs-forge"], record)
     definition["intent"]["protected_repositories"] = []
     assert not check(definition, definition_path, ["mncs-language", "mncs-stdlib"], record)
+
+
+def test_project_entry_allows_only_exact_campaign_granted_writable_repositories(tmp_path):
+    project = tmp_path / "mncs-control-mcp"
+    (project / ".mncs").mkdir(parents=True)
+    definition_path = project / ".mncs/environment.json"
+    (project / ".mncs/project.json").write_text(
+        json.dumps(
+            {
+                "contracts": {
+                    "tests": [
+                        {
+                            "test": "standard-manifest-conformance",
+                            "command": {
+                                "argv": ["pytest"],
+                                "toolchains": {
+                                    "MNCS_STANDARD_ROOT": {"repository": "mncs", "path": "."},
+                                },
+                            },
+                        }
+                    ]
+                }
+            }
+        )
+    )
+    record = SimpleNamespace(host_root=project)
+    definition = {
+        "workspace_scope": {
+            "kind": "workspace",
+            "repositories": ["mncs-control-mcp", "mncs", "mncs-environment"],
+        },
+        "intent": {
+            "repositories": ["mncs-control-mcp", "mncs-environment"],
+            "protected_repositories": ["mncs"],
+        },
+    }
+    check = EnvironmentRPCServer._project_entry_scope_is_authorized
+    campaign_selector = EnvironmentRPCServer._single_option_value
+    grants = {"cmp_scope_test": {"mncs-environment": "user-approval:environment"}}
+
+    assert (
+        campaign_selector(["enter", "--campaign-id", "cmp_scope_test"], "--campaign-id")
+        == "cmp_scope_test"
+    )
+    assert (
+        campaign_selector(
+            ["enter", "--campaign-id=cmp_scope_test", "--campaign-id", "cmp_other"],
+            "--campaign-id",
+        )
+        is None
+    )
+    assert check(
+        definition,
+        definition_path,
+        ["mncs-control-mcp", "mncs", "mncs-environment"],
+        record,
+        owner_grants=grants,
+        campaign_id=campaign_selector(["--campaign-id", "cmp_scope_test"], "--campaign-id"),
+    )
+    assert not check(
+        definition,
+        definition_path,
+        ["mncs-control-mcp", "mncs", "mncs-environment"],
+        record,
+        owner_grants=grants,
+        campaign_id="cmp_other_campaign",
+    )
+    assert not check(
+        definition,
+        definition_path,
+        ["mncs-control-mcp", "mncs", "mncs-environment"],
+        record,
+        owner_grants={},
+        campaign_id="cmp_scope_test",
+    )
+
+    definition["intent"]["repositories"].append("mncs-forge")
+    definition["workspace_scope"]["repositories"].append("mncs-forge")
+    assert not check(
+        definition,
+        definition_path,
+        ["mncs-control-mcp", "mncs", "mncs-environment", "mncs-forge"],
+        record,
+        owner_grants=grants,
+        campaign_id="cmp_scope_test",
+    )

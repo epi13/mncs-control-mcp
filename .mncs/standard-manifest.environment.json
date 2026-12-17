@@ -1,0 +1,18 @@
+{
+  "name": "mncs-control-environment-worktree-preparation",
+  "working_checkout": "current",
+  "workspace_scope": {
+    "kind": "workspace",
+    "repositories": ["mncs-control-mcp", "mncs-environment"]
+  },
+  "intent": {
+    "goal": "validate Control's Standard contract and prepare an isolated Environment checkout for repository identity selection maintenance",
+    "repositories": ["mncs-control-mcp", "mncs-environment"],
+    "protected_repositories": [],
+    "forbidden_actions": ["delete"]
+  },
+  "verification": {"enabled": false},
+  "actions": {"enabled": false},
+  "diagnostics": {"enabled": false},
+  "family": {"enabled": false}
+}
