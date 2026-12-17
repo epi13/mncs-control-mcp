@@ -126,12 +126,6 @@ def _worktree_path(value: Any, name: str, project: str) -> str:
         raise ValueError(f"{name} must not contain parent traversal")
     try:
         workspace_root = Path(load_config().workspace_root).expanduser().resolve(strict=True)
-        project_root = workspace_root / project
-        if project_root.is_symlink():
-            raise ValueError(f"{name} project root must not be a symbolic link")
-        project_root = project_root.resolve(strict=True)
-        if project_root.parent != workspace_root:
-            raise ValueError(f"{name} project root is outside the configured workspace")
         absolute = Path(os.path.abspath(requested))
         resolved = absolute.resolve(strict=True)
     except OSError as error:
