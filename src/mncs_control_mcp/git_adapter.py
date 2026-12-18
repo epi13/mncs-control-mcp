@@ -22,7 +22,17 @@ class GitService:
         self.sandbox = sandbox
 
     def _repository(self, repository: str) -> tuple[Path, str, str]:
-        root = self.policy.resolve(repository, must_exist=True, expect="directory")
+        try:
+            root = self.policy.resolve(repository, must_exist=True, expect="directory")
+        except ControlError as error:
+            # Environment and other canonical callers address family members
+            # by manifest identity (for example, ``mncs``), while Git commands
+            # also accept physical checkout paths and nested linked worktrees.
+            # Preserve direct-path precedence, and resolve a configured alias
+            # only when no literal workspace path exists.
+            if error.code != "PATH_NOT_FOUND" or repository not in self.config.repositories:
+                raise
+            root = self.policy.project_path(self.config.repositories[repository])
         if not ((root / ".git").is_dir() or (root / ".git").is_file()):
             raise ControlError("NOT_GIT_REPOSITORY", f"not a Git repository: {repository}")
         relative = root.relative_to(self.policy.root)
