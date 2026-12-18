@@ -3950,6 +3950,106 @@ def test_exact_session_continuation_survives_removed_project_environment_definit
     assert record.bound_session_id == "ses_previous_campaign"
 
 
+def test_exact_non_git_session_continuation_ignores_current_definition_identity(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    workspace = tmp_path / "projects"
+    project = workspace / "mncs-alpine"
+    project.mkdir(parents=True)
+    server = EnvironmentRPCServer(
+        ControlConfig(
+            workspace_root=workspace,
+            sandbox_home=tmp_path / "home",
+            environment_rpc_socket=tmp_path / "rpc" / "environment.sock",
+        ),
+        environment_service=SimpleNamespace(state_dir=tmp_path / "state"),
+        policy=object(),
+    )
+    record = _GrantRecord(
+        grant_id="non-git-exact-session-continuation-grant",
+        principal_id="principal-test",
+        host_root=project,
+        sandbox_root="/workspace/mncs-alpine",
+        scope="project",
+        uid=0,
+        expires_at=time.monotonic() + 60,
+        token_file=tmp_path / "grant",
+    )
+    monkeypatch.setattr(
+        server, "_project_repository", lambda *_args, **_kwargs: "mncs-alpine",
+    )
+    monkeypatch.setattr(
+        server, "_registered_project_checkout", lambda *_args, **_kwargs: None,
+    )
+    monkeypatch.setattr(
+        server,
+        "_project_environment_identity",
+        lambda *_args, **_kwargs: ("env_current_definition", str(project)),
+    )
+
+    class Environment:
+        authenticated_principal_id = "principal-test"
+
+        @staticmethod
+        def campaign_continuation(
+            repository, campaign_id=None, task_identity=None, *, session_id=None,
+        ):
+            assert repository == "mncs-alpine"
+            assert campaign_id == "cmp_local_project"
+            assert session_id in {"ses_previous_local", "ses_unlinked_local"}
+            linked = session_id == "ses_previous_local"
+            return {
+                "schema_version": "mncs.control.campaign-continuation/1",
+                "repository": repository,
+                "campaign_id": campaign_id,
+                "status": "ready",
+                "continuations_count": 1,
+                "continuations_truncated": False,
+                "continuations": [{
+                    "session_id": session_id,
+                    "definition_id": "env_previous_definition",
+                    "workspace_root": str(workspace),
+                    "lifecycle": "active",
+                    "project_reference": {
+                        "status": "linked" if linked else "unlinked",
+                        "basis": ["campaign.work_intent.repositories"],
+                    },
+                    "claim_ids": [],
+                    "claims": [],
+                    "claims_truncated": False,
+                }],
+            }
+
+    server.environment_service = Environment()
+    response = server._campaign_continuation(
+        record,
+        ["continuation", "--campaign-id=cmp_local_project",
+         "--session-id=ses_previous_local"],
+        "req_exact_non_git_session_survives_definition_change",
+        cwd=project,
+    )
+
+    assert response["ok"] is True
+    projected = json.loads(response["result"]["stdout"])
+    assert projected["status"] == "ready"
+    assert projected["selected_session_id"] == "ses_previous_local"
+    assert projected["selection_basis"] == "authenticated-exact-session-link"
+    assert record.bound_session_id == "ses_previous_local"
+
+    unlinked_response = server._campaign_continuation(
+        record,
+        ["continuation", "--campaign-id=cmp_local_project",
+         "--session-id=ses_unlinked_local"],
+        "req_exact_non_git_unlinked_session_rejected",
+        cwd=project,
+    )
+    assert unlinked_response["ok"] is True
+    unlinked = json.loads(unlinked_response["result"]["stdout"])
+    assert unlinked["status"] == "ready"
+    assert "selected_session_id" not in unlinked
+    assert unlinked["project_selection"]["reason"] == "project-context-not-linked"
+
+
 def test_artifact_read_is_bound_to_environment_selected_project_session(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:

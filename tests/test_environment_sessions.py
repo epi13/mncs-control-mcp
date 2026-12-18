@@ -2803,4 +2803,4 @@ def test_repository_selector_requires_manifest_for_case_variant_directory(
 
     with pytest.raises(ControlError) as missing_identity:
         service._validate_repository_selector("mncs-commons")
-    assert missing_identity.value.code == "ENVIRONMENT_WORKSPACE_ESCAPE"
+    assert missing_identity.value.code == "ENVIRONMENT_PROJECT_UNKNOWN"

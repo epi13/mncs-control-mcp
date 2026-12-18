@@ -7821,9 +7821,19 @@ class EnvironmentRPCServer:
         )
         if project_checkout is None:
             if project_context is None:
-                capsule = self._select_project_campaign_context(
-                    capsule, record, project, **project_selection_kwargs,
-                )
+                if session_id is None:
+                    capsule = self._select_project_campaign_context(
+                        capsule, record, project, **project_selection_kwargs,
+                    )
+                else:
+                    # Environment resolves this exact session against the
+                    # authenticated principal and linked project reference.
+                    # Re-deriving today's definition would hide a valid
+                    # non-Git session after its local configuration changes.
+                    capsule = self._select_project_campaign_context(
+                        capsule, record, project, derive_project_context=False,
+                        **project_selection_kwargs,
+                    )
             else:
                 capsule = self._select_project_campaign_context(
                     capsule, record, project, project_context=project_context,
