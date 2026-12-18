@@ -333,6 +333,48 @@ def test_worktree_prepare_refreshes_remote_authority_before_selection(config) ->
     assert (checkout / "input.txt").read_text(encoding="utf-8") == "authoritative\n"
 
 
+def test_worktree_prepare_resolves_configured_canonical_repository_identity(config) -> None:
+    policy = WorkspacePolicy(config)
+    git = GitService(config, policy, Sandbox(config, policy))
+    repository = config.workspace_root / "machine-native-complexity-standard"
+    repository.mkdir()
+    config.repositories["mncs"] = repository.name
+
+    def run(*args: str) -> str:
+        completed = subprocess.run(
+            ["git", "-C", str(repository), *args],
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+        return completed.stdout.strip()
+
+    run("init", "-b", "main")
+    run("config", "user.name", "Control test")
+    run("config", "user.email", "control-test@example.invalid")
+    (repository / "input.txt").write_text("standard source\n", encoding="utf-8")
+    run("add", "input.txt")
+    run("commit", "-m", "standard source")
+    authoritative_head = run("rev-parse", "HEAD")
+    run("update-ref", "refs/remotes/origin/main", authoritative_head)
+
+    selected = git.worktree_prepare(
+        "mncs",
+        name="canonical-identity",
+        branch="campaign/canonical-identity",
+        source_ref="origin/main",
+    )
+
+    assert selected["repository"] == "mncs"
+    assert selected["path"] == (
+        "machine-native-complexity-standard/.worktrees/canonical-identity"
+    )
+    assert selected["head"] == authoritative_head
+    assert selected["authoritative_head"] == authoritative_head
+    assert selected["branch"] == "campaign/canonical-identity"
+    assert selected["clean"] is True
+
+
 def test_tool_inventory_reports_project_local_candidate_when_system_wrapper_is_broken(config, monkeypatch: pytest.MonkeyPatch) -> None:
     project = config.workspace_root / "fixture-repo" / ".venv" / "bin"
     project.mkdir(parents=True)
