@@ -13,11 +13,13 @@ from .errors import ControlError
 PROJECT_MANIFEST_MAX_BYTES = 512 * 1024
 _REPOSITORY_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,119}")
 _PROJECT_SELECTOR = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}")
+_LOCAL_PROJECT_IDENTITY = re.compile(r"[A-Za-z0-9][A-Za-z0-9:._/-]{0,255}")
 
 
 def project_repository_identity(
     project_root: Path, *, require_manifest: bool = False,
     repository_directories: Mapping[str, str] | None = None,
+    require_non_git_registration: bool = False,
 ) -> str:
     """Read one bounded manifest, allowing only its configured physical directory alias."""
     try:
@@ -37,8 +39,8 @@ def project_repository_identity(
     except FileNotFoundError:
         if require_manifest:
             raise ControlError(
-                "ENVIRONMENT_WORKSPACE_ESCAPE",
-                "a case-variant project selector requires a repository manifest",
+                "ENVIRONMENT_PROJECT_UNKNOWN",
+                "project requires an explicit .mncs/project.json registration manifest",
                 details={"path": str(root)},
             ) from None
         return root.name
@@ -57,8 +59,8 @@ def project_repository_identity(
     except FileNotFoundError:
         if require_manifest:
             raise ControlError(
-                "ENVIRONMENT_WORKSPACE_ESCAPE",
-                "a case-variant project selector requires a repository manifest",
+                "ENVIRONMENT_PROJECT_UNKNOWN",
+                "project requires an explicit .mncs/project.json registration manifest",
                 details={"path": str(root)},
             ) from None
         return root.name
@@ -96,8 +98,8 @@ def project_repository_identity(
     if "repository" not in manifest:
         if require_manifest:
             raise ControlError(
-                "ENVIRONMENT_WORKSPACE_ESCAPE",
-                "a case-variant project selector requires a declared repository identity",
+                "ENVIRONMENT_DEFINITION_INVALID",
+                "project registration manifest must declare a repository identity",
                 details={"path": str(root)},
             )
         return root.name
@@ -106,6 +108,18 @@ def project_repository_identity(
         raise ControlError(
             "ENVIRONMENT_DEFINITION_INVALID", "project manifest repository identity is invalid",
         )
+    if require_non_git_registration:
+        registration = manifest.get("environment_registration")
+        identity = registration.get("identity") if isinstance(registration, dict) else None
+        if (not isinstance(registration, dict)
+                or registration.get("kind") != "non-git-project"
+                or not isinstance(identity, str)
+                or _LOCAL_PROJECT_IDENTITY.fullmatch(identity) is None):
+            raise ControlError(
+                "ENVIRONMENT_PROJECT_UNKNOWN",
+                "non-Git Environment entry requires an explicit environment_registration identity",
+                details={"path": str(root), "repository": repository},
+            )
     configured_directory = (
         repository_directories.get(repository)
         if isinstance(repository_directories, Mapping) else None

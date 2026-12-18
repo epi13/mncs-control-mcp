@@ -1669,6 +1669,137 @@ def test_local_rpc_bootstrap_binds_capability_to_process_and_working_tree(
         server.close()
 
 
+def test_local_project_grant_accepts_registered_non_git_project(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    workspace = tmp_path / "projects"
+    project = workspace / "mncs-alpine"
+    metadata = project / ".mncs"
+    metadata.mkdir(parents=True)
+    (metadata / "project.json").write_text(
+        json.dumps({
+            "repository": "mncs-alpine",
+            "environment_registration": {
+                "kind": "non-git-project",
+                "identity": "mncs.local-project:mncs-alpine",
+            },
+        }), encoding="utf-8",
+    )
+    assert not (project / ".git").exists()
+
+    server = EnvironmentRPCServer(
+        ControlConfig(
+            workspace_root=workspace,
+            sandbox_home=tmp_path / "home",
+            environment_rpc_socket=tmp_path / "state" / "environment.sock",
+        ),
+        environment_service=SimpleNamespace(state_dir=tmp_path / "canonical"),
+        policy=object(),
+    )
+    # Grant validation is covered here; the socket path has a separate test.
+    server._socket = object()
+    server.token_root.mkdir(parents=True, mode=0o700)
+    monkeypatch.setattr(server, "_proc_start_ticks", lambda _pid: 1)
+    monkeypatch.setattr(server, "_peer_process_cwd", lambda _pid: project)
+
+    grant = server.issue_local_project_grant(
+        "mncs-alpine", None, peer_uid=os.getuid(), peer_pid=os.getpid(),
+    )
+
+    assert grant["scope"] == "project"
+    assert grant["repository_identity"] == "mncs-alpine"
+    assert grant["working_directory"] == str(project)
+    assert grant["sandbox_cwd"] == "/workspace/mncs-alpine"
+    record = server._grant({"grant": grant["grant"]}, os.getuid(), os.getpid())
+    assert record.host_root == project
+    assert record.working_root == project
+
+
+def test_local_project_grant_rejects_unregistered_non_git_directory(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    workspace = tmp_path / "projects"
+    project = workspace / "plain-docs"
+    project.mkdir(parents=True)
+    server = EnvironmentRPCServer(
+        ControlConfig(
+            workspace_root=workspace,
+            sandbox_home=tmp_path / "home",
+            environment_rpc_socket=tmp_path / "state" / "environment.sock",
+        ),
+        environment_service=SimpleNamespace(state_dir=tmp_path / "canonical"),
+        policy=object(),
+    )
+    monkeypatch.setattr(server, "_peer_process_cwd", lambda _pid: project)
+
+    with pytest.raises(ControlError) as unregistered:
+        server.issue_local_project_grant(
+            "plain-docs", None, peer_uid=os.getuid(), peer_pid=os.getpid(),
+        )
+
+    assert unregistered.value.code == "ENVIRONMENT_PROJECT_UNKNOWN"
+    assert "explicit .mncs/project.json" in unregistered.value.message
+
+
+def test_local_project_grant_requires_environment_registration(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    workspace = tmp_path / "projects"
+    project = workspace / "mncs-alpine"
+    metadata = project / ".mncs"
+    metadata.mkdir(parents=True)
+    (metadata / "project.json").write_text(
+        json.dumps({"repository": "mncs-alpine"}), encoding="utf-8",
+    )
+    server = EnvironmentRPCServer(
+        ControlConfig(
+            workspace_root=workspace,
+            sandbox_home=tmp_path / "home",
+            environment_rpc_socket=tmp_path / "state" / "environment.sock",
+        ),
+        environment_service=SimpleNamespace(state_dir=tmp_path / "canonical"),
+        policy=object(),
+    )
+    monkeypatch.setattr(server, "_peer_process_cwd", lambda _pid: project)
+
+    with pytest.raises(ControlError) as unregistered:
+        server.issue_local_project_grant(
+            "mncs-alpine", None, peer_uid=os.getuid(), peer_pid=os.getpid(),
+        )
+
+    assert unregistered.value.code == "ENVIRONMENT_PROJECT_UNKNOWN"
+    assert "environment_registration" in unregistered.value.message
+
+
+def test_local_project_grant_rejects_symlinked_git_marker(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    workspace = tmp_path / "projects"
+    project = workspace / "linked-project"
+    external_git = tmp_path / "external" / ".git"
+    project.mkdir(parents=True)
+    external_git.mkdir(parents=True)
+    (project / ".git").symlink_to(external_git, target_is_directory=True)
+    server = EnvironmentRPCServer(
+        ControlConfig(
+            workspace_root=workspace,
+            sandbox_home=tmp_path / "home",
+            environment_rpc_socket=tmp_path / "state" / "environment.sock",
+        ),
+        environment_service=SimpleNamespace(state_dir=tmp_path / "canonical"),
+        policy=object(),
+    )
+    monkeypatch.setattr(server, "_peer_process_cwd", lambda _pid: project)
+
+    with pytest.raises(ControlError) as escaped:
+        server.issue_local_project_grant(
+            "linked-project", None, peer_uid=os.getuid(), peer_pid=os.getpid(),
+        )
+
+    assert escaped.value.code == "ENVIRONMENT_WORKSPACE_ESCAPE"
+    assert ".git marker" in escaped.value.message
+
+
 def test_current_request_liveness_uses_only_verified_codex_ancestor(
     tmp_path: Path,
 ) -> None:

@@ -555,16 +555,33 @@ class EnvironmentRPCServer:
         git_marker = project_root / ".git"
         try:
             marker_stat = git_marker.lstat()
+        except FileNotFoundError:
+            # Local projects participate through their explicit MNCS manifest.
+            # Git remains an optional provider; it must not define the project
+            # identity or be synthesized for projects that do not use it.
+            registered_identity = project_repository_identity(
+                project_root,
+                require_manifest=True,
+                repository_directories=self.config.repositories,
+                require_non_git_registration=True,
+            )
+            if registered_identity.casefold() != repository_identity.casefold():
+                raise ControlError(
+                    "ENVIRONMENT_WORKSPACE_ESCAPE",
+                    "local project manifest identity does not match the selected project",
+                    details={"selected": repository_identity, "manifest": registered_identity},
+                )
         except OSError as error:
             raise ControlError(
-                "ENVIRONMENT_WORKSPACE_MISSING",
-                "local Environment entry requires an immediate Git project",
+                "ENVIRONMENT_PROJECT_UNKNOWN",
+                "project version-control metadata could not be inspected",
             ) from error
-        if not (stat.S_ISDIR(marker_stat.st_mode) or stat.S_ISREG(marker_stat.st_mode)):
-            raise ControlError(
-                "ENVIRONMENT_WORKSPACE_ESCAPE",
-                "project .git marker must be a regular file or directory",
-            )
+        else:
+            if not (stat.S_ISDIR(marker_stat.st_mode) or stat.S_ISREG(marker_stat.st_mode)):
+                raise ControlError(
+                    "ENVIRONMENT_WORKSPACE_ESCAPE",
+                    "project .git marker must be a regular file or directory",
+                )
         if cwd in (None, ""):
             try:
                 peer_cwd = self._peer_process_cwd(peer_pid)
