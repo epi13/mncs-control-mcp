@@ -54,6 +54,7 @@ MAX_CONTEXT_RESPONSE_CAPABILITY_LIST = 20
 CONTEXT_RESPONSE_SUMMARY_SCHEMA = "mncs.environment.context-response-summary/2"
 ALLOWED_INVOKE_CAPABILITIES = frozenset({
     "mncs-control-mcp:workspace.worktree.prepare",
+    "mncs-control-mcp:fabric-capability-refresh",
     "mncs-environment:ambient-projection-coherence",
     "mncs-environment:projection-evidence-inspection",
     "mncs-environment:campaign-state-inspection",
@@ -570,7 +571,7 @@ class EnvironmentRPCServer:
                     "ENVIRONMENT_WORKSPACE_ESCAPE",
                     "local project manifest identity does not match the selected project",
                     details={"selected": repository_identity, "manifest": registered_identity},
-                )
+                ) from None
         except OSError as error:
             raise ControlError(
                 "ENVIRONMENT_PROJECT_UNKNOWN",
@@ -1710,6 +1711,9 @@ class EnvironmentRPCServer:
                 argv, record,
             )
             worktree_prepare = argv[2] == "mncs-control-mcp:workspace.worktree.prepare"
+            fabric_capability_refresh = (
+                argv[2] == "mncs-control-mcp:fabric-capability-refresh"
+            )
             build_projects = {
                 "mncs-compiler:compiler-build": "mncs-compiler",
                 "mncs-vm:vm-build": "mncs-vm",
@@ -1748,6 +1752,8 @@ class EnvironmentRPCServer:
                     )
             elif worktree_prepare:
                 self._authorize_worktree_prepare_invocation(argv, record)
+            elif fabric_capability_refresh:
+                self._authorize_fabric_capability_refresh_invocation(argv, record)
             elif resource_evaluation:
                 self._authorize_resource_headroom_invocation(argv, record)
             elif native_application_build:
@@ -1778,7 +1784,7 @@ class EnvironmentRPCServer:
                 )
             if (not project_verification and not native_application_build
                     and not native_application_execution and not worktree_prepare
-                    and not compiler_bootstrap):
+                    and not fabric_capability_refresh and not compiler_bootstrap):
                 environment_project = self.config.repositories.get(
                     "environment", "mncs-environment"
                 )
@@ -2514,6 +2520,23 @@ class EnvironmentRPCServer:
                 or re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}", argv[4]) is None):
             raise ControlError(
                 "ENVIRONMENT_AUTHORITY_DENIED", "worktree request must match its exact effect repository",
+            )
+
+    def _authorize_fabric_capability_refresh_invocation(
+        self, argv: list[str], record: _GrantRecord,
+    ) -> None:
+        """Admit the fixed Control-owned observation provider for one session.
+
+        Environment resolves the binding and checks invoke authority. Control
+        keeps the transport narrow: a project grant, its exact selected
+        session, and no caller arguments beyond the capability identity.
+        """
+        if (record.scope != "project"
+                or len(argv) != 3
+                or record.bound_session_id != argv[1]):
+            raise ControlError(
+                "ENVIRONMENT_AUTHORITY_DENIED",
+                "Fabric capability refresh requires one selected project session and fixed invocation",
             )
 
     def _authorize_project_verification_invocation(

@@ -1158,6 +1158,34 @@ def test_control_worktree_prepare_invocation_is_typed_and_effect_scoped(
     }]
 
 
+def test_fabric_capability_refresh_invocation_is_fixed_for_selected_project() -> None:
+    context = _ProjectContext("secret", "/workspace/mncs-alpine")
+    context.selected_session_id = "ses_selected"
+
+    argv, selected = _build_argv(
+        "invoke",
+        {"capability": "mncs-control-mcp:fabric-capability-refresh"},
+        context,
+        "mncs-alpine",
+    )
+
+    assert selected is True
+    assert argv == [
+        "invoke", "ses_selected", "mncs-control-mcp:fabric-capability-refresh",
+    ]
+
+    with pytest.raises(ValueError, match="unsupported arguments"):
+        _build_argv(
+            "invoke",
+            {
+                "capability": "mncs-control-mcp:fabric-capability-refresh",
+                "arbitrary_args": ["--worker", "worker-name"],
+            },
+            context,
+            "mncs-alpine",
+        )
+
+
 def test_control_worktree_prepare_rejects_unsupported_scope_and_arguments(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:

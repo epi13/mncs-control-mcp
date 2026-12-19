@@ -52,6 +52,17 @@ and reporting `FABRIC_SERVICE_EXECUTION_UNSUPPORTED` otherwise. Select
 `transitional` only when bounded embedded-direct execution compatibility is
 intentionally configured.
 
+The fixed `mncs-control-mcp:fabric-capability-refresh` Environment capability
+performs a fleet-wide `fleet.refresh` through that same authenticated service
+client. It takes no worker selector or caller arguments, uses 20-second overall
+and 5-second per-worker deadlines, and returns aggregate refresh and inventory
+counts only. Worker names, identifiers, endpoints, and raw controller errors
+are excluded. A fresh inventory is reported as `pass` only when Fabric's
+aggregate result and every worker observation both report success; empty,
+partial, unavailable, and failed results remain explicit.
+The successful response includes the Fabric client and controller versions
+plus the controller's public contract identity for evidence binding.
+
 The MCP registration layer is intentionally thin. `WorkspacePolicy` owns path authorization; `Sandbox` constructs the Linux namespace; `FileService`, `GitService`, `ProcessManager`, `ProjectService`, `ToolInventory`, and `AuditLog` own cohesive capabilities. Harness remains the agent/model layer, Fabric remains the distributed execution and routing authority, and Forge remains the evaluation/evidence authority.
 
 ## Output capture evidence

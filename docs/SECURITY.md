@@ -235,6 +235,13 @@ certificates nor private keys. Fabric owns fleet membership, presence, trust,
 and registry state; Control reports those observations without copying them into
 private Control state.
 
+The fixed Environment capability `mncs-control-mcp:fabric-capability-refresh`
+is a read-only, fleet-wide observation. Control admits it only through a
+project-scoped grant bound to that grant's selected Environment session. It
+accepts no caller arguments or worker selectors, uses the authenticated
+consumer service, and returns bounded aggregate counts without worker names,
+identifiers, endpoints, or raw exception messages.
+
 The Fabric service advertises execution only when its controller-owned,
 authenticated worker backend is configured and reachable. Control fails closed
 with `FABRIC_SERVICE_EXECUTION_UNSUPPORTED` when the connected service does not

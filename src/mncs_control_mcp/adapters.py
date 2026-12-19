@@ -898,6 +898,10 @@ class FabricContractSupport:
 
 
 class FabricAdapter:
+    FABRIC_REFRESH_OPERATION_DEADLINE_SECONDS = 20.0
+    FABRIC_REFRESH_PER_WORKER_DEADLINE_SECONDS = 5.0
+    FABRIC_REFRESH_MAX_WORKERS = 128
+
     def __init__(self, config: ControlConfig, policy: WorkspacePolicy | None = None) -> None:
         self.config = config
         self.policy = policy
@@ -1095,6 +1099,163 @@ class FabricAdapter:
                 "known_nodes": [],
                 "diagnostic": redact_text(str(exc)),
             }
+
+    @classmethod
+    def _summarize_capability_refresh(cls, report: object) -> dict[str, object]:
+        if not isinstance(report, dict):
+            raise ValueError("Fabric returned an invalid fleet refresh")
+        workers = report.get("workers")
+        if not isinstance(workers, list) or len(workers) > cls.FABRIC_REFRESH_MAX_WORKERS:
+            raise ValueError("Fabric returned an invalid or oversized fleet refresh")
+
+        refresh_counts = {
+            status: 0 for status in ("PASS", "TIMEOUT", "UNAVAILABLE", "UNKNOWN")
+        }
+        inventory_counts = {
+            status: 0 for status in ("CURRENT", "STALE", "UNKNOWN", "UNAVAILABLE")
+        }
+        fresh_count = 0
+        for worker in workers:
+            if not isinstance(worker, dict):
+                raise ValueError("Fabric returned an invalid fleet refresh row")
+            refresh_status = worker.get("refresh")
+            if not isinstance(refresh_status, str) or refresh_status not in refresh_counts:
+                refresh_status = "UNKNOWN"
+            refresh_counts[refresh_status] += 1
+
+            inventory_status = worker.get("capability_inventory_status")
+            if (not isinstance(inventory_status, str)
+                    or inventory_status not in inventory_counts):
+                inventory_status = "UNKNOWN"
+            inventory_counts[inventory_status] += 1
+            if (inventory_status == "CURRENT"
+                    and worker.get("capability_observation_fresh") is True):
+                fresh_count += 1
+
+        raw_outcome = report.get("outcome")
+        allowed_outcomes = {"PASS", "PARTIAL", "TIMEOUT", "UNAVAILABLE", "UNKNOWN"}
+        outcome = (
+            raw_outcome
+            if isinstance(raw_outcome, str) and raw_outcome in allowed_outcomes
+            else "UNKNOWN"
+        )
+        worker_count = len(workers)
+        if worker_count == 0:
+            status = "unknown"
+            inventory_result = "empty"
+        elif (outcome == "PASS"
+              and refresh_counts["PASS"] == worker_count
+              and fresh_count == worker_count):
+            status = "pass"
+            inventory_result = "fresh"
+        elif (outcome == "UNAVAILABLE"
+              or refresh_counts["UNAVAILABLE"] == worker_count):
+            status = "unavailable"
+            inventory_result = "none-fresh"
+        else:
+            status = "partial"
+            inventory_result = "partial" if fresh_count else "none-fresh"
+
+        return {
+            "schema_version": "mncs.control.fabric-capability-refresh/1",
+            "operation": "fleet.refresh",
+            "status": status,
+            "refresh_outcome": outcome,
+            "inventory_result": inventory_result,
+            "worker_count": worker_count,
+            "refresh_results": refresh_counts,
+            "capability_inventories": inventory_counts,
+            "fresh_capability_inventory_count": fresh_count,
+            "worker_names_or_endpoints_included": False,
+        }
+
+    @classmethod
+    def _capability_refresh_failure(
+        cls, phase: str, error_type: str,
+    ) -> dict[str, object]:
+        return {
+            "schema_version": "mncs.control.fabric-capability-refresh/1",
+            "operation": "fleet.refresh",
+            "status": "fail",
+            "phase": phase,
+            "error_type": error_type,
+            "worker_names_or_endpoints_included": False,
+        }
+
+    def refresh_capability_inventory(self) -> dict[str, object]:
+        """Refresh fleet observations through the authenticated Fabric service.
+
+        This is a fixed, fleet-wide observation operation. It never accepts a
+        worker selector, opens an embedded controller, or returns worker names
+        or endpoints to the Environment consumer.
+        """
+        phase = "configuration"
+        client = None
+        try:
+            if self.config.fabric_mode != "service":
+                return self._capability_refresh_failure(
+                    phase, "PersistentServiceModeRequired",
+                )
+
+            phase = "contract"
+            fabric = self._module()
+            support = self._public_support(fabric)
+            if (not support.persistent_fleet_refresh
+                    or not support.classified_fleet_refresh):
+                return self._capability_refresh_failure(
+                    phase, "ClientRefreshContractUnsupported",
+                )
+
+            phase = "connect"
+            client = self._service_client(fabric)
+            controller = client.controller_status()
+            if not isinstance(controller, dict):
+                return self._capability_refresh_failure(
+                    "controller-contract", "InvalidControllerStatus",
+                )
+            support = FabricContractSupport.from_service_status(controller, support)
+            if (not support.persistent_fleet_refresh
+                    or "fleet.refresh" not in support.operations):
+                return self._capability_refresh_failure(
+                    "controller-contract", "ControllerRefreshContractUnsupported",
+                )
+
+            phase = "refresh"
+            report = client.refresh_fleet(
+                operation_deadline=self.FABRIC_REFRESH_OPERATION_DEADLINE_SECONDS,
+                per_worker_deadline=self.FABRIC_REFRESH_PER_WORKER_DEADLINE_SECONDS,
+            )
+            phase = "summary"
+            summary = self._summarize_capability_refresh(report)
+            client_version = getattr(fabric, "__version__", None)
+            if (not isinstance(client_version, str)
+                    or re.fullmatch(r"\d+\.\d+\.\d+(?:[A-Za-z]+\d+)?", client_version) is None):
+                client_version = "unknown"
+            controller_version = controller.get("fabric_version")
+            if (not isinstance(controller_version, str)
+                    or re.fullmatch(
+                        r"\d+\.\d+\.\d+(?:[A-Za-z]+\d+)?", controller_version,
+                    ) is None):
+                controller_version = "unknown"
+            summary["fabric_client_version"] = client_version
+            summary["fabric_controller_version"] = controller_version
+            contract_identity = controller.get("public_contract_identity")
+            summary["fabric_controller_contract_identity"] = (
+                contract_identity
+                if isinstance(contract_identity, str)
+                and re.fullmatch(r"sha256:[0-9a-f]{64}", contract_identity) is not None
+                else None
+            )
+            return summary
+        except Exception as error:  # noqa: BLE001 - public receipt excludes raw diagnostics
+            return self._capability_refresh_failure(phase, type(error).__name__)
+        finally:
+            close = getattr(client, "close", None)
+            if callable(close):
+                try:
+                    close()
+                except Exception:  # noqa: BLE001 - close cannot replace the operation result
+                    pass
 
     def dispatch(
         self,

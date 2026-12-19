@@ -423,9 +423,15 @@ def _build_argv(
                 "--", "prepare", "--workspace-root", str(workspace_root),
                 "--requests-json", requests_json,
             ], True
+        if capability == "mncs-control-mcp:fabric-capability-refresh":
+            if set(values) - {"session_id", "capability"}:
+                raise ValueError(
+                    "Fabric capability refresh accepts only its selected session"
+                )
+            return ["invoke", session_id, capability], True
         raise ValueError(
             "invoke supports only compiler-build, native-application-build, native-application-execution, "
-            "and the typed Control worktree-prepare contract"
+            "the typed Control worktree-prepare contract, and the typed Fabric capability-refresh contract"
         )
     if operation == "scope_grant":
         campaign_id = _string(values.get("campaign_id"), "campaign_id", max_length=160)

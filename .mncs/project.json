@@ -1,7 +1,7 @@
 {
  "schema_version": "mncs-family.repository-manifest/v0alpha1",
  "repository": "mncs-control-mcp",
- "revision": 4,
+ "revision": 5,
  "manifest_location": "in-repository",
  "authority": {
   "note": "Control-mcp owns the protected workspace MCP boundary (filesystem, terminal, Git, project-management, tooling, MNCS orchestration), deterministic worktree preparation, and the authenticated Environment campaign lookup transport; Environment owns session semantics and Store owns persistence."
@@ -19,6 +19,20 @@
     ],
     "effects": [
      "execute"
+    ]
+   },
+   {
+    "contract": "fabric-capability-refresh",
+    "version": "1",
+    "kind": "mcp-server-capability",
+    "stability": "experimental",
+    "fingerprint_sources": [
+     "src/mncs_control_mcp/adapters.py",
+     "src/mncs_control_mcp/fabric_refresh_cli.py",
+     "family-semantic-contracts-v1.json"
+    ],
+    "effects": [
+     "read"
     ]
    },
    {
@@ -60,7 +74,8 @@
     "test": "control-mcp-tests",
     "covers": [
      "workspace.worktree.prepare",
-     "environment.campaign-continuation"
+     "environment.campaign-continuation",
+     "fabric-capability-refresh"
     ],
     "obligation": "self",
     "command": {
