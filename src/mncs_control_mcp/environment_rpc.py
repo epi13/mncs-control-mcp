@@ -2190,11 +2190,12 @@ class EnvironmentRPCServer:
     ) -> bool:
         """Allow project entry within its own checkout and exact scoped extras.
 
-        Extra protected roots remain read-only toolchains declared by the
-        project's own capability metadata. Extra writable roots require both
-        explicit Work Intent membership and an exact repository grant for the
-        selected campaign. Explicit campaign roots inside the granted checkout
-        are allowed only when they contain that checkout alone.
+        Extra protected roots remain read-only dependencies declared either as
+        test/provider toolchains or consumed provider contracts in the
+        project's own manifest. Extra writable roots require both explicit
+        Work Intent membership and an exact repository grant for the selected
+        campaign. Explicit campaign roots inside the granted checkout are
+        allowed only when they contain that checkout alone.
         """
         try:
             repository = project_repository_identity(
@@ -2281,7 +2282,9 @@ class EnvironmentRPCServer:
         if not isinstance(contracts, dict):
             return False
         provides, tests = contracts.get("provides", []), contracts.get("tests", [])
-        if not isinstance(provides, list) or not isinstance(tests, list):
+        consumes = contracts.get("consumes", [])
+        if (not isinstance(provides, list) or not isinstance(tests, list)
+                or not isinstance(consumes, list)):
             return False
         invocations = [row.get("invocation") for row in provides if isinstance(row, dict)]
         invocations.extend(row.get("command") for row in tests if isinstance(row, dict))
@@ -2302,7 +2305,20 @@ class EnvironmentRPCServer:
                 if isinstance(toolchain_repository, str) and toolchain_repository:
                     declared_toolchains.add(toolchain_repository)
         declared_toolchains.discard(repository)
-        return set(protected) <= declared_toolchains
+        declared_consumed_providers: set[str] = set()
+        contract_identities = [
+            row.get("contract")
+            for row in consumes
+            if isinstance(row, dict) and isinstance(row.get("contract"), str)
+        ]
+        for dependency in extras:
+            if any(
+                identity.startswith(dependency + separator)
+                for identity in contract_identities
+                for separator in (":", ".")
+            ):
+                declared_consumed_providers.add(dependency)
+        return set(protected) <= declared_toolchains | declared_consumed_providers
 
     @staticmethod
     def _single_option_value(argv: list[str], option: str) -> str | None:

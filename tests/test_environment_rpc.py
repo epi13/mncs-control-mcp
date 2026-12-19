@@ -9991,6 +9991,44 @@ def test_project_entry_accepts_only_protected_declared_test_toolchains(tmp_path)
     assert not check(definition, definition_path, ["mncs-language", "mncs-stdlib"], record)
 
 
+def test_project_entry_accepts_protected_consumed_provider_contract(tmp_path):
+    project = tmp_path / "mncs-alpine"
+    (project / ".mncs").mkdir(parents=True)
+    definition_path = project / ".mncs/environment.json"
+    (project / ".mncs/project.json").write_text(json.dumps({
+        "contracts": {
+            "consumes": [{
+                "contract": "mncs-control-mcp:fabric-capability-refresh",
+                "envelope": {"op": "exact", "version": "1"},
+                "required": True,
+            }],
+        },
+    }), encoding="utf-8")
+    record = SimpleNamespace(host_root=project)
+    definition = {
+        "workspace_scope": {
+            "kind": "workspace",
+            "repositories": ["mncs-alpine", "mncs-control-mcp"],
+        },
+        "intent": {
+            "repositories": ["mncs-alpine"],
+            "protected_repositories": ["mncs-control-mcp"],
+        },
+    }
+    check = EnvironmentRPCServer._project_entry_scope_is_authorized
+
+    assert check(
+        definition, definition_path, ["mncs-alpine", "mncs-control-mcp"], record,
+    )
+
+    manifest = json.loads((project / ".mncs/project.json").read_text(encoding="utf-8"))
+    manifest["contracts"]["consumes"][0]["contract"] = "mncs-forge:unrelated-contract"
+    (project / ".mncs/project.json").write_text(json.dumps(manifest), encoding="utf-8")
+    assert not check(
+        definition, definition_path, ["mncs-alpine", "mncs-control-mcp"], record,
+    )
+
+
 def test_project_entry_allows_only_exact_campaign_granted_writable_repositories(tmp_path):
     project = tmp_path / "mncs-control-mcp"
     (project / ".mncs").mkdir(parents=True)
