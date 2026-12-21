@@ -1151,6 +1151,7 @@ class EnvironmentService:
         repository = self._validate_repository_selector(repository)
         requested_campaign_id = campaign_id
         exact_session_id = session_id
+        automatic_claim_session_id: str | None = None
         pkg = self._pkg()
         checkout_matcher = getattr(
             getattr(pkg, "entry", None), "_working_checkout_matches_snapshot", None,
@@ -1204,6 +1205,11 @@ class EnvironmentService:
         def matches_working_checkout(
             snapshot: dict[str, Any], session_id: str | None = None,
         ) -> bool:
+            if (isinstance(session_id, str)
+                    and session_id == automatic_claim_session_id):
+                # The Environment-owned exact-claim resolver below has already
+                # verified this session against the current registered checkout.
+                return True
             if working_checkout is None:
                 return True
             if (callable(checkout_matcher)
@@ -1560,6 +1566,60 @@ class EnvironmentService:
                     owner = claim.get("session_id")
                     if isinstance(owner, str):
                         claims_by_session.setdefault(owner, []).append(claim)
+
+            if (requested_campaign_id is None and task_identity is None
+                    and exact_session_id is None and working_checkout is not None):
+                # A fresh Control grant may have lost its in-process session
+                # selector while the Environment session still owns the one
+                # active claim for this exact project checkout. Rebind to that
+                # session by authenticated identity; this is read-only
+                # selection and does not transfer or recover the claim.
+                find_active_checkout_claims = getattr(
+                    getattr(pkg, "entry", None),
+                    "_active_checkout_claim_sessions", None,
+                )
+                if callable(find_active_checkout_claims):
+                    claim_session_ids = find_active_checkout_claims(
+                        store, working_checkout,
+                    )
+                    exact_claim_owners = sorted({
+                        candidate for candidate in claim_session_ids
+                        if isinstance(candidate, str)
+                        and re.fullmatch(r"ses_[A-Za-z0-9_-]{1,120}", candidate)
+                    }) if isinstance(
+                        claim_session_ids, (set, frozenset, list, tuple),
+                    ) else []
+                    if len(exact_claim_owners) == 1:
+                        candidate_session_id = exact_claim_owners[0]
+                        candidate_snapshot = load_snapshot_once(candidate_session_id)
+                        candidate_campaign = (
+                            candidate_snapshot.get("campaign")
+                            if isinstance(candidate_snapshot, dict) else None
+                        )
+                        candidate_campaign_id = (
+                            candidate_campaign.get("identity")
+                            if isinstance(candidate_campaign, dict) else None
+                        )
+                        if (
+                            candidate_session_id in session_ids
+                            and isinstance(candidate_snapshot, dict)
+                            and candidate_snapshot.get("authenticated_principal_id")
+                            == self.authenticated_principal_id
+                            and candidate_snapshot.get("lifecycle")
+                            not in _TERMINAL_LIFECYCLES
+                            and isinstance(candidate_campaign_id, str)
+                            and candidate_campaign_id
+                            and self._snapshot_references_repository(
+                                candidate_snapshot,
+                                repository,
+                                claims_by_session.get(candidate_session_id, []),
+                                working_checkout=working_checkout,
+                            )
+                        ):
+                            exact_session_id = candidate_session_id
+                            campaign_id = candidate_campaign_id
+                            requested_campaign_id = candidate_campaign_id
+                            automatic_claim_session_id = candidate_session_id
 
             owned_by_campaign: dict[str, list[tuple[str, dict[str, Any]]]] = {}
             deferred_owned: dict[str, list[str]] = {}
@@ -2232,6 +2292,12 @@ class EnvironmentService:
                 result = results[0]
                 if task_selector_projection is not None:
                     result["task_selector"] = task_selector_projection
+                if (automatic_claim_session_id is not None
+                        and result.get("selected_session_id")
+                        == automatic_claim_session_id):
+                    result["selection_basis"] = (
+                        "authenticated-project-checkout-live-claim-owner"
+                    )
                 return result
             result = {
                 "schema_version": "mncs.control.campaign-continuation/1",

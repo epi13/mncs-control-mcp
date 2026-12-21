@@ -948,6 +948,157 @@ def test_campaign_continuation_returns_project_scoped_duplicate_capsules(tmp_pat
     assert "new campaign_id and task_identity" in next_step
 
 
+@pytest.mark.parametrize(
+    ("active_claim_owners", "foreign_owner", "expected_status"),
+    [
+        (["ses_current"], None, "ready"),
+        (["ses_current", "ses_previous"], None, "ambiguous-campaigns"),
+        (["ses_previous"], "ses_previous", "denied"),
+    ],
+)
+def test_campaign_continuation_reselects_only_one_authenticated_live_checkout_claim(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    active_claim_owners: list[str],
+    foreign_owner: str | None,
+    expected_status: str,
+) -> None:
+    service = EnvironmentService(_config(tmp_path))
+    service.authenticated_principal_id = "principal-caller"
+    repository = "mncs-control-mcp"
+    repo_root = service._config.workspace_root / repository
+    repo_root.mkdir()
+    working_checkout = {
+        "repository": repository,
+        "path": str(repo_root),
+        "repository_root": str(repo_root),
+        "workspace_root": str(service._config.workspace_root),
+        "branch": "main",
+        "head": "a" * 40,
+        "checkout_identity": "checkout-current",
+        "git_common_directory_identity": "git-common-current",
+        "manifest_identity": "manifest-current",
+        "version_control": "git",
+    }
+
+    def snapshot(session_id: str) -> dict[str, Any]:
+        return {
+            "session_id": session_id,
+            "lifecycle": "active",
+            "authenticated_principal_id": (
+                "principal-foreign" if session_id == foreign_owner else "principal-caller"
+            ),
+            "provenance": {"definition_id": "env-control"},
+            "workspace": {"root": str(service._config.workspace_root)},
+            "campaign": {
+                "identity": "cmp-current" if session_id == "ses_current" else "cmp-previous",
+                "work_intent": {"repositories": [repository]},
+            },
+        }
+
+    snapshots = {
+        "ses_current": snapshot("ses_current"),
+        "ses_previous": snapshot("ses_previous"),
+    }
+    claims = [
+        {
+            "claim_id": f"claim:{repository}:{session_id}",
+            "repository": repository,
+            "scope": {
+                "kind": "worktree",
+                "repository": repository,
+                "checkout": str(repo_root),
+                "branch": "main",
+                "checkout_identity": "checkout-current",
+                "git_common_directory_identity": "git-common-current",
+                "manifest_identity": "manifest-current",
+            },
+            "session_id": session_id,
+            "status": "held",
+            "expires_at": "2099-01-01T00:00:00+00:00",
+        }
+        for session_id in active_claim_owners
+    ]
+
+    class Store:
+        closed = False
+
+        def list_sessions(self):
+            return list(snapshots)
+
+        def load_snapshot(self, session_id: str):
+            return snapshots.get(session_id)
+
+        def read_claims(self):
+            return claims
+
+        def close(self):
+            self.closed = True
+
+    store = Store()
+    package = SimpleNamespace(
+        claims=SimpleNamespace(
+            active_claims=lambda records: {
+                record["claim_id"]: record
+                for record in records
+                if record.get("status") == "held"
+            },
+        ),
+        entry=SimpleNamespace(
+            _active_checkout_claim_sessions=lambda _store, _checkout: set(
+                active_claim_owners
+            ),
+            _working_checkout_matches_snapshot=lambda _snapshot, _checkout: True,
+        ),
+    )
+    service._pkg = lambda: package
+    service._store = lambda _package: store
+    monkeypatch.setattr(
+        service,
+        "_observe_project_checkout",
+        lambda _repository: {"status": "current", "path": str(repo_root)},
+    )
+    monkeypatch.setattr(
+        service,
+        "_continuation_capsule",
+        lambda _pkg, _store, session_id, session_snapshot, _repository,
+        session_claims, _live_observation, **_kwargs: {
+            "session_id": session_id,
+            "campaign_session_ids": [session_id],
+            "lifecycle": session_snapshot["lifecycle"],
+            "claim_ids": [claim["claim_id"] for claim in session_claims],
+            "claims": session_claims,
+            "project_reference": {
+                "status": "linked",
+                "basis": ["campaign.work_intent.repositories"],
+            },
+        },
+    )
+
+    if expected_status == "denied":
+        with pytest.raises(ControlError) as denied:
+            service.campaign_continuation(
+                repository, working_checkout=working_checkout,
+            )
+        assert denied.value.code == "ENVIRONMENT_AUTHORITY_DENIED"
+        assert store.closed is True
+        return
+
+    result = service.campaign_continuation(
+        repository, working_checkout=working_checkout,
+    )
+    assert result["status"] == expected_status
+    if expected_status == "ready":
+        assert result["campaign_id"] == "cmp-current"
+        assert result["selected_session_id"] == "ses_current"
+        assert result["selection_basis"] == (
+            "authenticated-project-checkout-live-claim-owner"
+        )
+    else:
+        assert result.get("selected_session_id") is None
+    assert store.closed is True
+
+
 @pytest.mark.parametrize("unrelated_sessions", [0, 129])
 def test_owner_scope_grant_links_only_its_exact_campaign_worktree(
     tmp_path: Path, unrelated_sessions: int,
