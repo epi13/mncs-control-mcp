@@ -2950,6 +2950,165 @@ def test_ordinary_claim_acquisition_builds_same_operator_worktree_recovery(
     assert server._perform_claim_recovery.call_count == 2
 
 
+def test_ordinary_claim_acquisition_preserves_registered_local_project_identity(
+    tmp_path: Path,
+) -> None:
+    project = tmp_path / "mncs-alpine"
+    project.mkdir()
+    repository = "mncs-alpine"
+    principal = "same-local-operator"
+    selected_identity = {
+        "version_control": "none",
+        "project_identity": "mncs.local-project:mncs-alpine",
+        "content_digest": "sha256:" + "b" * 64,
+        "checkout_identity": "local-checkout:current",
+        "git_common_directory_identity": "local-project:mncs-alpine",
+        "manifest_identity": "manifest-current",
+    }
+    owner_scope = {
+        "kind": "project",
+        "repository": repository,
+        "checkout": str(project),
+        "branch": None,
+        "paths": None,
+        "exclusive": False,
+        **{**selected_identity, "content_digest": "sha256:" + "a" * 64},
+    }
+    claim = {
+        "claim_id": "claim:mncs-alpine:project:former-owner",
+        "version": 23,
+        "status": "held",
+        "repository": repository,
+        "session_id": "ses_old_owner",
+        "consumer_id": "local-agent",
+        "scope": owner_scope,
+    }
+    requester_snapshot = {
+        "session_id": "ses_requester",
+        "authenticated_principal_id": principal,
+        "campaign": {"identity": "cmp_mncs_alpine"},
+        "workspace": {"root": str(tmp_path)},
+        "selected_checkouts": {repository: {
+            "path": str(project),
+            "branch": None,
+            "clean": True,
+            **selected_identity,
+        }},
+    }
+    owner_snapshot = {
+        "session_id": "ses_old_owner",
+        "authenticated_principal_id": principal,
+    }
+
+    class Store:
+        def load_snapshot(self, session_id: str) -> dict:
+            return requester_snapshot if session_id == "ses_requester" else owner_snapshot
+
+        def read_claims(self) -> list[dict]:
+            return [claim]
+
+        def close(self) -> None:
+            pass
+
+    def normalize_scope(scope: dict | None, repo: str) -> dict:
+        scope = dict(scope or {})
+        kind = scope.get("kind", "repository")
+        result = {
+            "kind": kind,
+            "repository": repo,
+            "checkout": scope.get("checkout") if kind in {"worktree", "project"} else None,
+            "branch": scope.get("branch"),
+            "paths": scope.get("paths"),
+            "exclusive": bool(scope.get("exclusive", kind == "repository")),
+        }
+        if kind == "project":
+            result.update({
+                key: scope[key] for key in (
+                    "project_identity", "content_digest", "version_control",
+                    "checkout_identity", "git_common_directory_identity",
+                    "manifest_identity",
+                )
+            })
+        return result
+
+    claims_api = SimpleNamespace(
+        normalize_scope=normalize_scope,
+        active_claims=lambda _records: {claim["claim_id"]: claim},
+        scopes_conflict=lambda left, right: (
+            "same registered local project identity"
+            if left.get("repository") == right.get("repository")
+            and left.get("project_identity") == right.get("project_identity")
+            else None
+        ),
+    )
+    package = SimpleNamespace(
+        claims=claims_api,
+        sessions=SimpleNamespace(Session=lambda _store, _session: SimpleNamespace(
+            effective_authority=lambda: {
+                "writable": [repository], "protected_repositories": [],
+            },
+        )),
+    )
+    service = SimpleNamespace(
+        state_dir=tmp_path / "state",
+        _pkg=lambda: package,
+        _store=lambda _pkg: Store(),
+    )
+    server = EnvironmentRPCServer(
+        ControlConfig(
+            workspace_root=tmp_path,
+            sandbox_home=tmp_path / "home",
+            environment_rpc_socket=tmp_path / "rpc" / "environment.sock",
+        ),
+        environment_service=service,
+        policy=object(),
+    )
+    record = _GrantRecord(
+        grant_id="same-principal-auto-recovery",
+        principal_id=principal,
+        host_root=project,
+        sandbox_root="/workspace/mncs-alpine",
+        scope="project",
+        uid=os.getuid(),
+        expires_at=time.monotonic() + 60,
+        token_file=tmp_path / "grant",
+        bound_session_id="ses_requester",
+    )
+    server._perform_claim_recovery = mock.Mock(return_value={
+        "status": "recovered", "claim": {"claim_id": claim["claim_id"]},
+    })
+
+    result = server._auto_recover_same_operator_claim(
+        ["claims", "ses_requester", "--acquire", repository],
+        record=record,
+        request_id="req_nongit_project_claim",
+    )
+
+    assert result["status"] == "recovered"
+    request = server._perform_claim_recovery.call_args.args[0]
+    assert request["claim_id"] == claim["claim_id"]
+    assert request["expected_version"] == 23
+    assert request["owner_scope"] == owner_scope
+    assert request["target_scope"] == {
+        "kind": "project",
+        "repository": repository,
+        "checkout": str(project),
+        "branch": None,
+        "paths": None,
+        "exclusive": False,
+        **selected_identity,
+    }
+
+    server._perform_claim_recovery.reset_mock()
+    requester_snapshot["selected_checkouts"][repository].pop("manifest_identity")
+    assert server._auto_recover_same_operator_claim(
+        ["claims", "ses_requester", "--acquire", repository],
+        record=record,
+        request_id="req_nongit_project_missing_identity",
+    ) is None
+    server._perform_claim_recovery.assert_not_called()
+
+
 def test_path_claim_recovery_keeps_requested_scope_and_ignores_disjoint_claims(
     tmp_path: Path,
 ) -> None:

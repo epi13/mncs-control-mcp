@@ -5522,12 +5522,42 @@ class EnvironmentRPCServer:
                     if not checkout.is_absolute():
                         root = Path(str(requester_snapshot.get("workspace", {}).get("root", "")))
                         checkout = root / checkout
-                    target_scope = pkg.claims.normalize_scope({
-                        "kind": "worktree",
-                        "checkout": str(checkout.resolve(strict=True)),
-                        "branch": selected.get("branch"),
-                        "exclusive": False,
-                    }, repository)
+                    version_control = selected.get("version_control", "git")
+                    if version_control == "none":
+                        identity_fields = (
+                            "project_identity", "content_digest", "checkout_identity",
+                            "git_common_directory_identity", "manifest_identity",
+                        )
+                        identity = {
+                            key: selected.get(key) for key in identity_fields
+                        }
+                        if any(
+                            not isinstance(value, str) or not value
+                            for value in identity.values()
+                        ):
+                            # A local project can only participate in exact
+                            # recovery when its registration and content
+                            # identity are still available. Falling back to a
+                            # repository or worktree scope would either miss
+                            # the claim or invent Git semantics.
+                            return
+                        target_scope = pkg.claims.normalize_scope({
+                            "kind": "project",
+                            "checkout": str(checkout.resolve(strict=True)),
+                            "branch": selected.get("branch"),
+                            "exclusive": False,
+                            "version_control": "none",
+                            **identity,
+                        }, repository)
+                    elif version_control == "git":
+                        target_scope = pkg.claims.normalize_scope({
+                            "kind": "worktree",
+                            "checkout": str(checkout.resolve(strict=True)),
+                            "branch": selected.get("branch"),
+                            "exclusive": False,
+                        }, repository)
+                    else:
+                        return
                 else:
                     target_scope = pkg.claims.normalize_scope(None, repository)
 
