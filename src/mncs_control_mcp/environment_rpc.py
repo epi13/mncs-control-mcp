@@ -5931,16 +5931,24 @@ class EnvironmentRPCServer:
                 cwd=working_directory, capture_output=True, text=True,
                 timeout=2.0, check=False,
             )
-        except (OSError, subprocess.TimeoutExpired) as error:
+        except subprocess.TimeoutExpired as error:
             raise ControlError(
                 "ENVIRONMENT_PROJECT_UNKNOWN",
                 "workspace cwd could not be resolved to a Git checkout",
             ) from error
+        except OSError:
+            return self._registered_non_git_workspace_project(
+                workspace_root, working_directory, cwd,
+            )
         paths = resolved.stdout.splitlines()
-        if resolved.returncode != 0 or len(paths) != 2:
+        if resolved.returncode != 0:
+            return self._registered_non_git_workspace_project(
+                workspace_root, working_directory, cwd,
+            )
+        if len(paths) != 2:
             raise ControlError(
                 "ENVIRONMENT_PROJECT_UNKNOWN",
-                "workspace cwd is not inside a configured Git checkout",
+                "workspace Git checkout returned an invalid repository identity",
             )
         try:
             checkout_root = Path(paths[0]).expanduser().resolve(strict=True)
@@ -5970,6 +5978,73 @@ class EnvironmentRPCServer:
                 "workspace checkout is outside its configured project Git common directory",
             )
         return self._project_repository_identity(project_root)
+
+    def _registered_non_git_workspace_project(
+        self, workspace_root: Path, working_directory: Path, requested_cwd: Path,
+    ) -> str:
+        """Resolve only an explicitly registered immediate local project from workspace cwd."""
+        try:
+            requested_path = requested_cwd.expanduser()
+            if not requested_path.is_absolute():
+                requested_path = Path.cwd() / requested_path
+            lexical_path = Path(os.path.abspath(requested_path))
+        except OSError as error:
+            raise ControlError(
+                "ENVIRONMENT_PROJECT_UNKNOWN",
+                "workspace non-Git project cwd could not be inspected",
+            ) from error
+        if lexical_path != working_directory:
+            raise ControlError(
+                "ENVIRONMENT_WORKSPACE_ESCAPE",
+                "workspace non-Git project cwd must not traverse a symbolic link",
+            )
+        try:
+            relative = working_directory.relative_to(workspace_root)
+        except ValueError as error:
+            raise ControlError(
+                "ENVIRONMENT_WORKSPACE_ESCAPE",
+                "workspace non-Git project cwd escapes the configured workspace",
+            ) from error
+        if not relative.parts:
+            raise ControlError(
+                "ENVIRONMENT_PROJECT_UNKNOWN",
+                "workspace cwd is not inside a registered non-Git project",
+            )
+        project_root = workspace_root / relative.parts[0]
+        if project_root.parent != workspace_root or not project_root.is_dir():
+            raise ControlError(
+                "ENVIRONMENT_WORKSPACE_ESCAPE",
+                "workspace non-Git project must be one immediate real project directory",
+            )
+
+        # A failed Git lookup must not turn a malformed Git checkout, or a
+        # nested checkout with broken metadata, into a non-Git project.
+        candidate = working_directory
+        while True:
+            try:
+                (candidate / ".git").lstat()
+            except FileNotFoundError:
+                pass
+            except OSError as error:
+                raise ControlError(
+                    "ENVIRONMENT_PROJECT_UNKNOWN",
+                    "workspace non-Git project metadata could not be inspected",
+                ) from error
+            else:
+                raise ControlError(
+                    "ENVIRONMENT_PROJECT_UNKNOWN",
+                    "workspace cwd contains Git metadata and is not a non-Git project",
+                )
+            if candidate == project_root:
+                break
+            candidate = candidate.parent
+
+        return project_repository_identity(
+            project_root,
+            require_manifest=True,
+            repository_directories=self.config.repositories,
+            require_non_git_registration=True,
+        )
 
     def _project_repository_identity(self, project_root: Path) -> str:
         """Return the manifest identity while retaining the physical checkout path."""

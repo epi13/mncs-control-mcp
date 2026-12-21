@@ -3955,7 +3955,15 @@ def test_exact_non_git_session_continuation_ignores_current_definition_identity(
 ) -> None:
     workspace = tmp_path / "projects"
     project = workspace / "mncs-alpine"
-    project.mkdir(parents=True)
+    (project / ".mncs").mkdir(parents=True)
+    (project / ".mncs" / "project.json").write_text(json.dumps({
+        "schema_version": "mncs-family.repository-manifest/v0alpha1",
+        "repository": "mncs-alpine",
+        "environment_registration": {
+            "kind": "non-git-project",
+            "identity": "mncs.local-project:mncs-alpine",
+        },
+    }), encoding="utf-8")
     server = EnvironmentRPCServer(
         ControlConfig(
             workspace_root=workspace,
@@ -3968,15 +3976,12 @@ def test_exact_non_git_session_continuation_ignores_current_definition_identity(
     record = _GrantRecord(
         grant_id="non-git-exact-session-continuation-grant",
         principal_id="principal-test",
-        host_root=project,
-        sandbox_root="/workspace/mncs-alpine",
-        scope="project",
+        host_root=workspace,
+        sandbox_root="/workspace",
+        scope="workspace",
         uid=0,
         expires_at=time.monotonic() + 60,
         token_file=tmp_path / "grant",
-    )
-    monkeypatch.setattr(
-        server, "_project_repository", lambda *_args, **_kwargs: "mncs-alpine",
     )
     monkeypatch.setattr(
         server, "_registered_project_checkout", lambda *_args, **_kwargs: None,
@@ -7780,6 +7785,65 @@ def test_workspace_project_resolution_uses_git_common_directory(tmp_path: Path) 
     with pytest.raises(ControlError) as nested:
         server._project_repository(grant, cwd=nested_repo)
     assert nested.value.code == "ENVIRONMENT_WORKSPACE_ESCAPE"
+
+
+def test_workspace_project_resolution_accepts_only_registered_non_git_project(
+    tmp_path: Path,
+) -> None:
+    workspace = tmp_path / "projects"
+    project = workspace / "mncs-alpine"
+    (project / ".mncs").mkdir(parents=True)
+    (project / ".mncs" / "project.json").write_text(json.dumps({
+        "schema_version": "mncs-family.repository-manifest/v0alpha1",
+        "repository": "mncs-alpine",
+        "environment_registration": {
+            "kind": "non-git-project",
+            "identity": "mncs.local-project:mncs-alpine",
+        },
+    }), encoding="utf-8")
+    nested_cwd = project / "docs" / "design"
+    nested_cwd.mkdir(parents=True)
+
+    server = EnvironmentRPCServer(
+        ControlConfig(
+            workspace_root=workspace,
+            sandbox_home=tmp_path / "home",
+            environment_rpc_socket=tmp_path / "rpc" / "environment.sock",
+        ),
+        environment_service=SimpleNamespace(state_dir=tmp_path / "state"),
+        policy=object(),
+    )
+    grant = _GrantRecord(
+        grant_id="registered-non-git-workspace-resolution",
+        principal_id="principal-test",
+        host_root=workspace,
+        sandbox_root="/workspace",
+        scope="workspace",
+        uid=0,
+        expires_at=time.monotonic() + 60,
+        token_file=tmp_path / "grant",
+    )
+
+    assert server._project_repository(grant, cwd=project) == "mncs-alpine"
+    assert server._project_repository(grant, cwd=nested_cwd) == "mncs-alpine"
+
+    unregistered = workspace / "unregistered-project"
+    (unregistered / "nested").mkdir(parents=True)
+    with pytest.raises(ControlError) as missing_registration:
+        server._project_repository(grant, cwd=unregistered / "nested")
+    assert missing_registration.value.code == "ENVIRONMENT_PROJECT_UNKNOWN"
+
+    broken_nested_git = project / "nested-git"
+    (broken_nested_git / ".git").mkdir(parents=True)
+    with pytest.raises(ControlError) as nested_git:
+        server._project_repository(grant, cwd=broken_nested_git)
+    assert nested_git.value.code == "ENVIRONMENT_PROJECT_UNKNOWN"
+
+    symlink_cwd = workspace / "mncs-alpine-alias"
+    symlink_cwd.symlink_to(project, target_is_directory=True)
+    with pytest.raises(ControlError) as symlink:
+        server._project_repository(grant, cwd=symlink_cwd)
+    assert symlink.value.code == "ENVIRONMENT_WORKSPACE_ESCAPE"
 
 
 def test_project_resolution_uses_manifest_identity_for_case_variant_root(
