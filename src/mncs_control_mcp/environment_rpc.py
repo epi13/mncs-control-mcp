@@ -6544,6 +6544,28 @@ class EnvironmentRPCServer:
                 break
             current = current.parent
         if checkout is None:
+            # Explicitly registered non-Git projects have no .git marker to
+            # discover. Verify the project root through Environment's local
+            # registration verifier so its path, manifest identity, and
+            # content digest can anchor claim-based continuation selection.
+            package_loader = getattr(self.environment_service, "_pkg", None)
+            if callable(package_loader):
+                package = package_loader()
+                workspace_module = getattr(package, "workspace", None)
+                verify = getattr(workspace_module, "verify_registered_checkout", None)
+                if callable(verify):
+                    try:
+                        return verify(
+                            project_root, repository=repository,
+                            workspace_root=workspace_root,
+                            expected_repository_root=project_root,
+                        )
+                    except Exception as error:
+                        raise ControlError(
+                            "ENVIRONMENT_WORKSPACE_UNKNOWN",
+                            "selected non-Git project is not a verified registered MNCS project",
+                            details={"repository": repository, "path": str(project_root)},
+                        ) from error
             return None
 
         package_loader = getattr(self.environment_service, "_pkg", None)

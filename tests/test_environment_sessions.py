@@ -956,29 +956,38 @@ def test_campaign_continuation_returns_project_scoped_duplicate_capsules(tmp_pat
         (["ses_previous"], "ses_previous", "denied"),
     ],
 )
+@pytest.mark.parametrize("checkout_kind", ["git", "non-git-project"])
 def test_campaign_continuation_reselects_only_one_authenticated_live_checkout_claim(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     active_claim_owners: list[str],
     foreign_owner: str | None,
     expected_status: str,
+    checkout_kind: str,
 ) -> None:
     service = EnvironmentService(_config(tmp_path))
     service.authenticated_principal_id = "principal-caller"
     repository = "mncs-control-mcp"
     repo_root = service._config.workspace_root / repository
     repo_root.mkdir()
+    local_project = checkout_kind == "non-git-project"
     working_checkout = {
         "repository": repository,
         "path": str(repo_root),
         "repository_root": str(repo_root),
         "workspace_root": str(service._config.workspace_root),
-        "branch": "main",
-        "head": "a" * 40,
-        "checkout_identity": "checkout-current",
-        "git_common_directory_identity": "git-common-current",
+        "branch": None if local_project else "main",
+        "head": None if local_project else "a" * 40,
+        "checkout_identity": "local-checkout-current" if local_project else "checkout-current",
+        "git_common_directory_identity": (
+            "local-project-current" if local_project else "git-common-current"
+        ),
         "manifest_identity": "manifest-current",
-        "version_control": "git",
+        "version_control": "none" if local_project else "git",
+        **({
+            "project_identity": "mncs.local-project:mncs-control-mcp",
+            "content_digest": "sha256:" + "b" * 64,
+        } if local_project else {}),
     }
 
     def snapshot(session_id: str) -> dict[str, Any]:
@@ -1005,13 +1014,18 @@ def test_campaign_continuation_reselects_only_one_authenticated_live_checkout_cl
             "claim_id": f"claim:{repository}:{session_id}",
             "repository": repository,
             "scope": {
-                "kind": "worktree",
+                "kind": "project" if local_project else "worktree",
                 "repository": repository,
                 "checkout": str(repo_root),
-                "branch": "main",
-                "checkout_identity": "checkout-current",
-                "git_common_directory_identity": "git-common-current",
+                "branch": working_checkout["branch"],
+                "checkout_identity": working_checkout["checkout_identity"],
+                "git_common_directory_identity": working_checkout["git_common_directory_identity"],
                 "manifest_identity": "manifest-current",
+                **({
+                    "project_identity": working_checkout["project_identity"],
+                    "content_digest": working_checkout["content_digest"],
+                    "version_control": "none",
+                } if local_project else {}),
             },
             "session_id": session_id,
             "status": "held",
@@ -1045,8 +1059,8 @@ def test_campaign_continuation_reselects_only_one_authenticated_live_checkout_cl
             },
         ),
         entry=SimpleNamespace(
-            _active_checkout_claim_sessions=lambda _store, _checkout: set(
-                active_claim_owners
+            _active_checkout_claim_sessions=lambda _store, _checkout: (
+                set(active_claim_owners) if _checkout == working_checkout else set()
             ),
             _working_checkout_matches_snapshot=lambda _snapshot, _checkout: True,
         ),

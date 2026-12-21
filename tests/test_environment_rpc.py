@@ -8327,6 +8327,140 @@ def test_case_variant_project_grant_validates_native_worktree_with_manifest_iden
     ) == ("env_commons", str(workspace.resolve()))
 
 
+def test_registered_non_git_project_checkout_is_verified_for_continuation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    workspace = tmp_path / "projects"
+    project = workspace / "mncs-alpine"
+    metadata = project / ".mncs"
+    metadata.mkdir(parents=True)
+    (metadata / "project.json").write_text(json.dumps({
+        "schema_version": "mncs-family.repository-manifest/v0alpha1",
+        "repository": "mncs-alpine",
+        "environment_registration": {
+            "kind": "non-git-project",
+            "identity": "mncs.local-project:mncs-alpine",
+        },
+    }), encoding="utf-8")
+    (metadata / "project-environment.json").write_text(json.dumps({
+        "name": "alpine",
+        "workspace_scope": {"kind": "workspace", "repositories": ["mncs-alpine"]},
+        "intent": {"repositories": ["mncs-alpine"]},
+    }), encoding="utf-8")
+    (project / "STATUS.md").write_text("registered local project\n", encoding="utf-8")
+    assert not (project / ".git").exists()
+
+    working_checkout = {
+        "repository": "mncs-alpine",
+        "path": str(project.resolve()),
+        "workspace_root": str(workspace.resolve()),
+        "repository_root": str(project.resolve()),
+        "branch": None,
+        "head": None,
+        "manifest_identity": "manifest-local-alpine",
+        "project_identity": "mncs.local-project:mncs-alpine",
+        "checkout_identity": "local-checkout:alpine",
+        "git_common_directory_identity": "local-project:alpine",
+        "version_control": "none",
+        "content_digest": "sha256:" + "a" * 64,
+    }
+    verifier_calls: list[tuple[Path, str, Path, Path]] = []
+
+    def verify_registered_checkout(
+        checkout: Path, *, repository: str, workspace_root: Path,
+        expected_repository_root: Path,
+    ) -> dict[str, str | None]:
+        verifier_calls.append((checkout, repository, workspace_root, expected_repository_root))
+        return working_checkout
+
+    selected_checkouts: list[dict[str, str | None]] = []
+
+    class Environment:
+        state_dir = tmp_path / "state"
+        authenticated_principal_id = "principal-test"
+
+        @staticmethod
+        def _pkg():
+            return SimpleNamespace(
+                workspace=SimpleNamespace(
+                    verify_registered_checkout=verify_registered_checkout,
+                ),
+                identity=SimpleNamespace(
+                    environment_id=lambda definition: f"env_{definition['name']}",
+                ),
+            )
+
+        @staticmethod
+        def campaign_continuation(
+            repository: str, campaign_id: str | None = None,
+            task_identity: str | None = None, *,
+            working_checkout: dict[str, str | None] | None = None,
+            definition_id: str | None = None, workspace_root: str | None = None,
+        ) -> dict[str, object]:
+            assert repository == "mncs-alpine"
+            assert campaign_id is None and task_identity is None
+            assert working_checkout is not None
+            assert working_checkout["version_control"] == "none"
+            assert definition_id == "env_alpine"
+            assert workspace_root == str(workspace.resolve())
+            selected_checkouts.append(working_checkout)
+            return {
+                "schema_version": "mncs.control.campaign-continuation/2",
+                "status": "ready",
+                "repository": repository,
+                "campaign_id": "cmp_local_alpine",
+                "campaigns_count": 1,
+                "continuations_count": 1,
+                "selected_session_id": "ses_local_alpine",
+                "selection_basis": "authenticated-project-checkout-live-claim-owner",
+                "continuations": [{
+                    "session_id": "ses_local_alpine",
+                    "campaign_session_ids": ["ses_local_alpine"],
+                    "lifecycle": "active",
+                    "claim_ids": ["claim:mncs-alpine:project:abc123abc123"],
+                    "claims": [],
+                    "claims_truncated": False,
+                    "project_reference": {"status": "linked", "basis": ["active_claim.repository"]},
+                }],
+            }
+
+    server = EnvironmentRPCServer(
+        ControlConfig(
+            workspace_root=workspace,
+            sandbox_home=tmp_path / "home",
+            environment_rpc_socket=tmp_path / "rpc" / "environment.sock",
+        ),
+        environment_service=Environment(),
+        policy=object(),
+    )
+    record = _GrantRecord(
+        grant_id="registered-local-alpine-grant",
+        principal_id="principal-test",
+        host_root=project,
+        sandbox_root="/workspace/mncs-alpine",
+        scope="project",
+        uid=0,
+        expires_at=time.monotonic() + 60,
+        token_file=tmp_path / "grant",
+    )
+    monkeypatch.setattr(
+        server, "_select_project_campaign_context",
+        lambda capsule, _record, _repository, **_kwargs: capsule,
+    )
+
+    response = server._campaign_continuation(
+        record, ["continuation"], "req_registered_local_alpine_continuation", cwd=project,
+    )
+
+    assert response["ok"] is True
+    assert verifier_calls == [(project.resolve(), "mncs-alpine", workspace.resolve(), project.resolve())]
+    assert selected_checkouts == [working_checkout]
+    assert record.bound_session_id == "ses_local_alpine"
+    projected = json.loads(response["result"]["stdout"])
+    assert projected["selected_session_id"] == "ses_local_alpine"
+    assert projected["selection_basis"] == "authenticated-project-checkout-live-claim-owner"
+
+
 def test_workspace_entry_attaches_capsule_after_readiness_block(tmp_path: Path, monkeypatch) -> None:
     workspace = tmp_path / "projects"
     project = workspace / "mncs-environment"
