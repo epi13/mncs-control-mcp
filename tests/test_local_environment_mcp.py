@@ -739,6 +739,45 @@ def test_claim_release_mapping_is_explicit_and_bounded() -> None:
             context, "mncs-compiler",
         )
 
+
+def test_claim_recovery_mapping_is_exact_selected_session_and_bounded() -> None:
+    context = _ProjectContext("secret", "/workspace/mncs-environment")
+    context.selected_session_id = "ses_new_owner"
+    arguments = {
+        "session_id": "ses_new_owner",
+        "campaign_id": "cmp_alpine_continuity",
+        "claim_id": "claim:mncs-alpine:project:012345abcdef",
+        "repository": "mncs-alpine",
+        "owner_session_id": "ses_old_owner",
+        "expected_version": 23,
+        "approval_reference": "user-approval:exact-project-claim-recovery",
+        "reason": "continue the exact non-Git project claim after compaction",
+    }
+    argv, selected = _build_argv(
+        "claim_recover", arguments, context, "mncs-environment",
+    )
+    assert selected is True
+    assert argv == [
+        "claim-recover", "ses_new_owner",
+        "--campaign-id", "cmp_alpine_continuity",
+        "--claim-id", "claim:mncs-alpine:project:012345abcdef",
+        "--repository", "mncs-alpine",
+        "--owner-session-id", "ses_old_owner",
+        "--expected-version", "23",
+        "--approval-reference", "user-approval:exact-project-claim-recovery",
+        "--reason", "continue the exact non-Git project claim after compaction",
+    ]
+
+    for changed in (
+        {**arguments, "session_id": "ses_another_owner"},
+        {**arguments, "claim_id": "claim:mncs-language:project:012345abcdef"},
+        {**arguments, "expected_version": True},
+        {**arguments, "approval_reference": ""},
+        {**arguments, "argv": ["rm", "-rf"]},
+    ):
+        with pytest.raises(ValueError):
+            _build_argv("claim_recover", changed, context, "mncs-environment")
+
     with pytest.raises(ValueError, match="supported only when acquiring a claim"):
         _build_argv(
             "claims",

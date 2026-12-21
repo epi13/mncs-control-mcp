@@ -1230,6 +1230,7 @@ def test_workspace_relative_scope_checkout_rejects_escape_and_unregistered_path(
     "claim:mncs-compiler",
     "claim:mncs-compiler:paths:012345abcdef",
     "claim:mncs-compiler:worktree:abcdef012345",
+    "claim:mncs-compiler:project:012345abcdef",
 ])
 def test_claim_recovery_rpc_requires_exact_owner_approval_generation_and_session(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,

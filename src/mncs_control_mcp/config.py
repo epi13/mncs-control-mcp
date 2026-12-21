@@ -437,7 +437,7 @@ def load_config(path: Path | str | None = None) -> ControlConfig:
                         or not (
                             claim_id == f"claim:{repository}"
                             or re.fullmatch(
-                                rf"claim:{re.escape(repository)}:(?:paths|worktree):[0-9a-f]{{12}}",
+                                rf"claim:{re.escape(repository)}:(?:paths|worktree|project):[0-9a-f]{{12}}",
                                 claim_id,
                             )
                         )

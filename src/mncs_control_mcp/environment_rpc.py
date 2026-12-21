@@ -3423,7 +3423,7 @@ class EnvironmentRPCServer:
                 "ENVIRONMENT_RPC_INVALID_REQUEST", "claim recovery version is invalid"
             ) from error
         claim_id_pattern = re.compile(
-            rf"claim:{re.escape(repository)}(?::(?:paths|worktree):[0-9a-f]{{12}})?"
+            rf"claim:{re.escape(repository)}(?::(?:paths|worktree|project):[0-9a-f]{{12}})?"
         )
         if (not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,159}", campaign_id)
                 or not claim_id_pattern.fullmatch(claim_id)

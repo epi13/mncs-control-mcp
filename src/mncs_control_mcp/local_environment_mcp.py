@@ -25,12 +25,13 @@ TOKEN_RE = re.compile(r"[A-Za-z0-9_-]{32,128}")
 OPERATIONS = frozenset({
     "enter", "continuation", "inspect", "context", "health", "capabilities",
     "resume", "reconcile", "verify", "invoke", "checkpoint", "handoff", "complete", "claims",
+    "claim_recover",
     "campaign_state", "environmental_capability", "projections", "session_updates", "artifact_read", "retire",
     "store_generation", "scope_grant",
 })
 SESSION_OPERATIONS = frozenset({
     "inspect", "context", "health", "capabilities", "resume", "reconcile", "verify", "invoke",
-    "checkpoint", "handoff", "complete", "claims", "campaign_state",
+    "checkpoint", "handoff", "complete", "claims", "claim_recover", "campaign_state",
     "environmental_capability", "projections", "session_updates", "artifact_read", "retire", "store_generation", "scope_grant",
 })
 SESSION_SELECTOR_FIELDS = frozenset({"campaign_id", "task_identity", "session_id"})
@@ -212,6 +213,10 @@ def _build_argv(
             "session_id", "mode", "repository", "claim_id", "offset", "limit",
             "reason", "ttl", "basis", "paths", "worktree", "branch",
             "expected_store_generation",
+        },
+        "claim_recover": {
+            "session_id", "campaign_id", "claim_id", "repository",
+            "owner_session_id", "expected_version", "approval_reference", "reason",
         },
         "campaign_state": {"session_id", "evidence_offset", "evidence_limit"},
         "environmental_capability": {
@@ -661,6 +666,40 @@ def _build_argv(
                 raise ValueError("repository must be a valid repository identifier")
             argv.extend(["--release", repository, "--claim-id", claim_id])
         return argv, True
+    if operation == "claim_recover":
+        campaign_id = _string(values.get("campaign_id"), "campaign_id", max_length=160)
+        claim_id = _string(values.get("claim_id"), "claim_id", max_length=160)
+        repository = _string(values.get("repository"), "repository", max_length=120)
+        owner_session_id = _string(
+            values.get("owner_session_id"), "owner_session_id", max_length=128,
+        )
+        expected_version = values.get("expected_version")
+        approval_reference = _string(
+            values.get("approval_reference"), "approval_reference", max_length=256,
+        )
+        reason = _string(values.get("reason"), "reason", max_length=1024)
+        if (not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,159}", campaign_id)
+                or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,119}", repository)
+                or not re.fullmatch(
+                    rf"claim:{re.escape(repository)}"
+                    rf"(?::(?:paths|worktree|project):[0-9a-f]{{12}})?",
+                    claim_id,
+                )
+                or not SESSION_RE.fullmatch(owner_session_id)
+                or type(expected_version) is not int
+                or not 1 <= expected_version <= 2**31 - 1
+                or not approval_reference.strip()):
+            raise ValueError("claim recovery identity, generation, or approval is invalid")
+        return [
+            "claim-recover", session_id,
+            "--campaign-id", campaign_id,
+            "--claim-id", claim_id,
+            "--repository", repository,
+            "--owner-session-id", owner_session_id,
+            "--expected-version", str(expected_version),
+            "--approval-reference", approval_reference,
+            "--reason", reason,
+        ], True
     if operation == "campaign_state":
         argv = ["campaign-state", session_id]
         for field, flag, default, low, high in (
@@ -1354,7 +1393,8 @@ def main() -> None:
             "Enter or continue one configured MNCS project and perform a named, "
             "strictly validated Environment lifecycle operation. Supported operations "
             "include enter, continuation, inspect, context, health, capabilities, "
-            "resume, verify, checkpoint, handoff, complete, claims, retire, campaign_state, "
+            "resume, verify, checkpoint, handoff, complete, claims, claim_recover, "
+            "retire, campaign_state, "
             "environmental_capability, projections, session_updates, artifact_read, store_generation, and owner-approved "
             "or campaign-writable scope_grant. environmental_capability is a bounded, read-only interpretation "
             "of authenticated campaign evidence. session_updates is a read-only classified event delta for the selected session. "
@@ -1381,6 +1421,7 @@ def main() -> None:
             "campaign-writable-checkout:<campaign_id>:<repository>:<session_id> binding; "
             "this selects a checkout without adding repository authority. Environment "
             "revalidates the selected checkout, write scope, and claims. "
+            "Claim_recover applies one exact configured owner-approved claim generation after Control fences and verifies the former owner. "
             "Capabilities accepts preflight (one bound capability identity) and optional "
             "effect_repository to expose advisory checkout/effect/claim requirements "
             "without execution permission; live admission remains mandatory. "
