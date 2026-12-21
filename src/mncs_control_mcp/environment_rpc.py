@@ -2187,8 +2187,9 @@ class EnvironmentRPCServer:
         *,
         owner_grants: Any = None,
         campaign_id: str | None = None,
+        project_root: Path | None = None,
     ) -> bool:
-        """Allow project entry within its own checkout and exact scoped extras.
+        """Allow one selected project's checkout and exact declared dependencies.
 
         Extra protected roots remain read-only dependencies declared either as
         test/provider toolchains or consumed provider contracts in the
@@ -2198,13 +2199,21 @@ class EnvironmentRPCServer:
         allowed only when they contain that checkout alone.
         """
         try:
+            authorized_project_root = (
+                project_root if project_root is not None else record.host_root
+            ).expanduser().resolve(strict=True)
             repository = project_repository_identity(
-                record.host_root,
+                authorized_project_root,
                 repository_directories=repository_directories,
             )
-        except ControlError:
+        except (ControlError, OSError):
             return False
         if not isinstance(definition, dict) or not isinstance(definition_path, Path):
+            return False
+        try:
+            resolved_definition_path = definition_path.resolve(strict=False)
+            resolved_definition_path.relative_to(authorized_project_root)
+        except (OSError, ValueError):
             return False
         scope = definition.get("workspace_scope")
         intent = definition.get("intent")
@@ -2213,7 +2222,7 @@ class EnvironmentRPCServer:
                 definition,
                 definition_path,
                 repository,
-                record.host_root,
+                authorized_project_root,
                 repository_directories,
             )
         if repositories == [repository]:
@@ -2270,8 +2279,7 @@ class EnvironmentRPCServer:
             ):
                 return False
 
-        project_root = definition_path.parent.parent
-        manifest_path = project_root / ".mncs" / "project.json"
+        manifest_path = authorized_project_root / ".mncs" / "project.json"
         if manifest_path.is_symlink() or not manifest_path.is_file():
             return False
         try:
@@ -6672,9 +6680,10 @@ class EnvironmentRPCServer:
                 self.config.repositories,
                 owner_grants=self.config.environment_scope_grants,
                 campaign_id=campaign_id,
+                project_root=(
+                    repository_root if record.scope == "workspace" else None
+                ),
             )
-            if record.scope == "project"
-            else isinstance(scope, dict) and repositories == [repository]
         )
         if (not scope_authorized
                 or definition.get("workspace_root", ".") not in (None, "", ".")):

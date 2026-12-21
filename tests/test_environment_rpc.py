@@ -3963,6 +3963,19 @@ def test_exact_non_git_session_continuation_ignores_current_definition_identity(
             "kind": "non-git-project",
             "identity": "mncs.local-project:mncs-alpine",
         },
+        "contracts": {
+            "consumes": [{"contract": "mncs-doctor.projection-health"}],
+        },
+    }), encoding="utf-8")
+    (project / ".mncs" / "project-environment.json").write_text(json.dumps({
+        "workspace_scope": {
+            "kind": "workspace",
+            "repositories": ["mncs-alpine", "mncs-doctor"],
+        },
+        "intent": {
+            "repositories": ["mncs-alpine"],
+            "protected_repositories": ["mncs-doctor"],
+        },
     }), encoding="utf-8")
     server = EnvironmentRPCServer(
         ControlConfig(
