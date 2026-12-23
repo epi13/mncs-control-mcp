@@ -652,19 +652,26 @@ def _remove_pending_state(state_path: Path) -> None:
         ) from exc
 
 
-def _functional_check(path: Path, workspace: Path) -> tuple[bool, str]:
+def _functional_check(path: Path, workspace: Path, rights_root: Path | None = None) -> tuple[bool, str]:
     environment = {
         key: value for key, value in os.environ.items()
         if key not in {"PYTHONHOME", "PYTHONPATH", "PYTHONSTARTUP"}
     }
     import_paths = [str(path)]
-    rights_source = workspace / "mncs-rights-provenance" / "src"
+    rights_source = (rights_root or workspace / "mncs-rights-provenance") / "src"
+    probe = "import mncs_env.sessions"
+    if "MNCS_RELATIONS_CONFIG" in environment:
+        if not (path / "mncs_env/relational.py").is_file() or not (
+            rights_source / "mncs_rights_provenance/provider.py"
+        ).is_file():
+            return False, "configured relational provider unavailable"
+        probe += "; import mncs_env.relational, mncs_rights_provenance.provider"
     if rights_source.is_dir():
         import_paths.append(str(rights_source))
     environment["PYTHONPATH"] = os.pathsep.join(import_paths)
     try:
         completed = subprocess.run(
-            [sys.executable, "-B", "-c", "import mncs_env.sessions"],
+            [sys.executable, "-B", "-c", probe],
             cwd=path,
             env=environment,
             check=False,
@@ -695,6 +702,7 @@ def resolve_environment_source(
     authorized_workspace: Path,
     *,
     state_path: Path | None = None,
+    rights_root: Path | None = None,
 ) -> EnvironmentSourceSelection:
     requested = Path(configured_root).expanduser()
     workspace = Path(authorized_workspace).expanduser().resolve(strict=True)
@@ -742,7 +750,7 @@ def resolve_environment_source(
         key = (str(facts["path"]), str(facts["revision"]))
         if key in healthy_revisions:
             return True
-        healthy, _diagnostic = _functional_check(Path(facts["path"]), workspace)
+        healthy, _diagnostic = _functional_check(Path(facts["path"]), workspace, rights_root)
         if healthy:
             healthy_revisions.add(key)
         return healthy
@@ -938,6 +946,7 @@ def _recover_pending_activation(
     workspace: Path,
     common_directory: Path,
     current_state: dict[str, Any] | None,
+    rights_root: Path | None = None,
 ) -> dict[str, Any] | None:
     pending = _read_pending_state(state_path)
     if pending is None:
@@ -965,7 +974,7 @@ def _recover_pending_activation(
                 "pending_path": str(_pending_state_path(state_path)),
             },
         )
-    healthy, diagnostic = _functional_check(Path(facts["path"]), workspace)
+    healthy, diagnostic = _functional_check(Path(facts["path"]), workspace, rights_root)
     if not healthy:
         raise ControlError(
             ENVIRONMENT_UNAVAILABLE,
@@ -1035,6 +1044,7 @@ def activate_environment_source(
             workspace=workspace,
             common_directory=common_directory,
             current_state=old_state,
+            rights_root=config.rights_provenance_path,
         )
         base = _operational_base(workspace)
         if checkout_path is None:
@@ -1179,7 +1189,7 @@ def activate_environment_source(
                 "operational checkout did not pass clean registered source verification",
                 details={"path": str(target), "revision": resolved_revision},
             )
-        healthy, diagnostic = _functional_check(Path(facts["path"]), workspace)
+        healthy, diagnostic = _functional_check(Path(facts["path"]), workspace, config.rights_provenance_path)
         if not healthy:
             if created_target:
                 _run_git(root, "worktree", "remove", "--force", str(target), timeout=30.0)
@@ -1202,6 +1212,7 @@ def activate_environment_source(
         _remove_pending_state(state_path)
         selection = resolve_environment_source(
             configured_root, workspace, state_path=state_path,
+            rights_root=config.rights_provenance_path,
         )
         return {
             "activated": validated["active"],
@@ -1227,6 +1238,7 @@ def environment_source_status(config: ControlConfig) -> dict[str, Any]:
     try:
         selection = resolve_environment_source(
             config.environment_path, config.workspace_root, state_path=state_path,
+            rights_root=config.rights_provenance_path,
         )
     except ControlError as error:
         return {

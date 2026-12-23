@@ -5855,6 +5855,9 @@ class EnvironmentRPCServer:
                 self.socket_path.parent / "native-applications"
             ),
         }
+        # Only forward the Control process setting. RPC arguments cannot select policy.
+        if "MNCS_RELATIONS_CONFIG" in os.environ:
+            process_env["MNCS_RELATIONS_CONFIG"] = os.environ["MNCS_RELATIONS_CONFIG"]
         # A ``-c`` process normally prepends its working directory to
         # ``sys.path``. That directory is the caller's project checkout and
         # may contain a stale ``mncs_env`` package which shadows the clean

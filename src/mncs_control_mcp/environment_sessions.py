@@ -425,7 +425,13 @@ class EnvironmentService:
             self._config.environment_path,
             self._config.workspace_root,
             state_path=environment_source_state_path(self._config),
+            rights_root=self._config.rights_provenance_path,
         ).path
+        if "MNCS_RELATIONS_CONFIG" in os.environ:
+            if not (self._environment_path_cache / "mncs_env/relational.py").is_file() or not (
+                self.rights_provenance_path / "src/mncs_rights_provenance/provider.py"
+            ).is_file():
+                raise ControlError(ENVIRONMENT_UNAVAILABLE, "configured relation adapter unavailable")
         return self._environment_path_cache
 
     @property

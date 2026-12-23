@@ -591,3 +591,12 @@ metadata and presentation code. The bridge emits new value options in equals
 form, preserving selected-session parsing on existing Control owner processes;
 the owner parser also supports split value options after its next normal restart.
 No running owner service needs to be interrupted to use the new bridge views.
+
+### Signed observations
+
+Set MNCS_RELATIONS_CONFIG in the Control service environment only after
+provisioning the Rights provider described in mncs-rights-provenance/docs/signed-provider.md.
+Control forwards the service setting to authenticated Environment subprocesses
+and checks the configured Rights source during activation and fallback.
+A runtime missing the configured adapter is ineligible for that deployment.
+Use compatible operational revisions before enabling this setting.

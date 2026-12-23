@@ -3255,3 +3255,22 @@ def test_repository_selector_requires_manifest_for_case_variant_directory(
     with pytest.raises(ControlError) as missing_identity:
         service._validate_repository_selector("mncs-commons")
     assert missing_identity.value.code == "ENVIRONMENT_PROJECT_UNKNOWN"
+
+
+def test_relational_probe_requires_configured_pair(tmp_path, monkeypatch):
+    from mncs_control_mcp.environment_source import _functional_check
+
+    env = tmp_path / "env"
+    rights = tmp_path / "custom"
+    package = rights / "src/mncs_rights_provenance"
+    package.mkdir(parents=True)
+    (env / "mncs_env").mkdir(parents=True)
+    (env / "mncs_env/__init__.py").touch()
+    (env / "mncs_env/sessions.py").write_text("from mncs_rights_provenance import marker")
+    (package / "__init__.py").write_text("marker = True")
+    monkeypatch.setenv("MNCS_RELATIONS_CONFIG", str(tmp_path / "config"))
+    assert not _functional_check(env, tmp_path, rights)[0]
+    (package / "provider.py").touch()
+    (env / "mncs_env/relational.py").touch()
+    assert _functional_check(env, tmp_path, rights)[0]
+    assert not _functional_check(env, tmp_path)[0]
