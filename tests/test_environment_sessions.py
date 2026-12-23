@@ -477,11 +477,19 @@ def test_environment_source_uses_last_known_good_ancestor_when_main_advances_dir
     assert selection.reason == "active-ancestor"
 
     updated = activate_environment_source(config, revision=new_main)
-    assert updated["activated"]["path"] == str(operational)
+    versioned = operational.parent / f"mncs-environment-{new_main[:12]}"
+    assert updated["activated"]["path"] == str(versioned)
     assert updated["activated"]["revision"] == new_main
     assert updated["previous"]["path"] == str(operational)
     assert updated["previous"]["revision"] == old_main
     assert updated["selection"]["reason"] == "active-main"
+    assert updated["transitions"][-1]["from_revision"] == old_main
+    assert updated["transitions"][-1]["to_revision"] == new_main
+    assert (operational / "mncs_env" / "sessions.py").read_text(encoding="utf-8") == (
+        "REVISION = 'main'\n"
+    )
+    state = json.loads(Path(updated["state_path"]).read_text(encoding="utf-8"))
+    assert state["schema_version"] == "mncs.control.environment-source/2"
 
 
 def test_environment_source_activation_rejects_unmerged_revision_and_dirty_checkout(
@@ -541,6 +549,81 @@ def test_environment_source_state_cannot_select_unregistered_operational_lookali
         resolve_environment_source(
             config.environment_path, config.workspace_root, state_path=state_path,
         )
+
+
+def test_environment_source_pending_activation_is_recovered_without_losing_prior_state(
+    tmp_path: Path,
+) -> None:
+    _workspace, configured_root = _environment_source_repo_on_main(tmp_path)
+    config = _config(tmp_path, repositories={"environment": "mncs-environment"})
+    (configured_root / "mncs_env" / "sessions.py").write_text(
+        "REVISION = 'dirty-main'\n", encoding="utf-8",
+    )
+    activated = activate_environment_source(config)
+    old_state = json.loads(Path(activated["state_path"]).read_text(encoding="utf-8"))
+    old_path = Path(activated["activated"]["path"])
+    new_main = _commit_source(configured_root, "REVISION = 'new-main'\n", "Advance main")
+    (configured_root / "mncs_env" / "sessions.py").write_text(
+        "REVISION = 'uncommitted'\n", encoding="utf-8",
+    )
+    versioned = old_path.parent / f"mncs-environment-{new_main[:12]}"
+    subprocess.run(
+        ["git", "-C", str(configured_root), "worktree", "add", "--quiet",
+         "--detach", str(versioned), new_main],
+        check=True,
+    )
+    pending_path = Path(activated["state_path"]).with_name(
+        Path(activated["state_path"]).name + ".pending",
+    )
+    pending_path.write_text(json.dumps({
+        "schema_version": "mncs.control.environment-source-pending/1",
+        "started_at": "2026-12-23T00:00:00+00:00",
+        "target": str(versioned),
+        "revision": new_main,
+        "prior_state": old_state,
+    }), encoding="utf-8")
+    pending_path.chmod(0o600)
+
+    recovered = activate_environment_source(config)
+
+    assert recovered["activated"]["path"] == str(versioned)
+    assert recovered["activated"]["revision"] == new_main
+    assert recovered["previous"]["path"] == str(old_path)
+    assert recovered["transitions"][-1]["action"] == "recover"
+    assert not pending_path.exists()
+    assert old_path.is_dir()
+
+
+def test_environment_source_skips_nonfunctional_configured_main_and_keeps_prior_good(
+    tmp_path: Path,
+) -> None:
+    _workspace, configured_root = _environment_source_repo_on_main(tmp_path)
+    config = _config(tmp_path, repositories={"environment": "mncs-environment"})
+    (configured_root / "mncs_env" / "sessions.py").write_text(
+        "REVISION = 'dirty-main'\n", encoding="utf-8",
+    )
+    activated = activate_environment_source(config)
+    old_path = Path(activated["activated"]["path"])
+    old_main = activated["activated"]["revision"]
+    broken_main = _commit_source(
+        configured_root, "raise RuntimeError('broken import')\n", "Break main",
+    )
+
+    selection = resolve_environment_source(
+        config.environment_path, config.workspace_root,
+        state_path=environment_source_state_path(config),
+    )
+    assert selection.path == old_path
+    assert selection.revision == old_main
+    assert selection.reason == "active-ancestor"
+    assert not (old_path.parent / f"mncs-environment-{broken_main[:12]}").exists()
+
+    with pytest.raises(ControlError, match="functional Environment verification"):
+        activate_environment_source(config, revision=broken_main)
+    status = environment_source_status(config)
+    assert status["available"] is True
+    assert status["selection"]["path"] == str(old_path)
+    assert not (old_path.parent / f"mncs-environment-{broken_main[:12]}").exists()
 
 
 def _campaign_charter_result(
