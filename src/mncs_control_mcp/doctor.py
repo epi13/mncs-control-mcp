@@ -254,6 +254,28 @@ def _service_matches_config(config_path: Path) -> bool:
     return False
 
 
+def _environment_source_check(config: ControlConfig) -> Check:
+    from .environment_source import environment_source_status
+
+    result = environment_source_status(config)
+    if not result.get("available"):
+        return Check(
+            "Environment source",
+            "FAIL",
+            f"{result.get('message', 'unavailable')}; state={result.get('state_path')}",
+            required=True,
+        )
+    selection = result.get("selection", {})
+    detail = (
+        f"{selection.get('reason')}: {selection.get('path')} @ "
+        f"{selection.get('revision') or 'unversioned'}"
+    )
+    if isinstance(result.get("last_known_good"), dict):
+        record = result["last_known_good"]
+        detail += f"; last_known_good={record.get('revision')} at {record.get('path')}"
+    return Check("Environment source", "OK", detail, required=True)
+
+
 def _environment_rpc_socket_check(
     config: ControlConfig, config_path: Path, service_status: str,
 ) -> Check:
@@ -789,6 +811,7 @@ def run_doctor(
     service_status, service_detail = _service_state()
     checks.append(Check("Tunnel systemd service", service_status, service_detail))
     if config is not None:
+        checks.append(_environment_source_check(config))
         checks.append(_environment_rpc_socket_check(config, config_path, service_status))
     if not any(check.name == "Remote connector" for check in checks):
         checks.append(

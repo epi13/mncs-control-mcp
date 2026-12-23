@@ -182,6 +182,33 @@ operation may include `session_id`, `campaign_id`, or `task_identity` to reselec
 through Control after a fresh MCP process starts; the caller does not
 need to reuse an in-memory session ID or depend on a prior connector process.
 
+Control resolves the sibling Environment source on every operation from the
+verified repository identity and ``refs/heads/main``. A clean configured main
+checkout is preferred. When that checkout is dirty or otherwise unavailable,
+an approved independent operational checkout can remain active from the local
+main revision or a verified ancestor, without touching the configured checkout
+or treating unregistered lookalikes as source. This supports repairing or
+upgrading Environment while its main checkout contains uncommitted work and
+preserves a clean last-known-good revision during controlled activation.
+
+Use the bounded source CLI for diagnostics and activation:
+
+```bash
+mncs-control-mcp environment-source status --config control.toml
+mncs-control-mcp environment-source activate --config control.toml
+mncs-control-mcp environment-source activate --config control.toml \
+  --revision <local-main-or-ancestor>
+```
+
+Activation creates or updates a clean detached registered worktree under
+`$workspace/.mncs/operational/mncs-environment` (or another path below
+`.mncs/operational`), records the active and last-known-good revisions in a
+private state file beside the audit log, and refuses dirty checkouts,
+unregistered paths, symlinks, or revisions that are not local main or an
+ancestor of it. The configured Environment checkout is never modified. Status
+reports the selected path, revision, reason, and active/last-known-good records,
+and the doctor includes the same source check.
+
 For `claims --worktree`, Control accepts either a `/workspace/<project>/...`
 path or the matching absolute host path reported by Environment. Host paths are
 mapped back through the current project sandbox only when they remain inside the

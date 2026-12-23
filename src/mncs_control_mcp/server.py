@@ -1096,6 +1096,10 @@ def main(argv: list[str] | None = None) -> int:
         from .doctor import doctor_main
 
         return doctor_main(selected_argv[1:])
+    if selected_argv and selected_argv[0] == "environment-source":
+        from .environment_source_cli import main as environment_source_main
+
+        return environment_source_main(selected_argv[1:])
     parser = argparse.ArgumentParser(prog="mncs-control-mcp")
     parser.add_argument("--config", help="path to a control TOML configuration")
     parser.add_argument(

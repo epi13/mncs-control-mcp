@@ -25,6 +25,12 @@ from mncs_control_mcp.environment_sessions import (
     EnvironmentService,
     _load_flat_package,
 )
+from mncs_control_mcp.environment_source import (
+    activate_environment_source,
+    environment_source_state_path,
+    environment_source_status,
+    resolve_environment_source,
+)
 from mncs_control_mcp.errors import ControlError
 
 _CONTROL_COMMON_DIRECTORY = Path(
@@ -384,6 +390,157 @@ def test_environment_source_rejects_unregistered_main_lookalike(tmp_path: Path) 
         ControlError, match="no clean registered checkout matches local main",
     ):
         _ = service.environment_path
+
+
+def _environment_source_repo_on_main(tmp_path: Path) -> tuple[Path, Path]:
+    workspace, configured_root, nested_main = _environment_source_repo(tmp_path)
+    subprocess.run(
+        ["git", "-C", str(configured_root), "worktree", "remove", str(nested_main)],
+        check=True,
+    )
+    subprocess.run(
+        ["git", "-C", str(configured_root), "checkout", "--quiet", "main"],
+        check=True,
+    )
+    return workspace, configured_root
+
+
+def _commit_source(root: Path, content: str, message: str) -> str:
+    (root / "mncs_env" / "sessions.py").write_text(content, encoding="utf-8")
+    subprocess.run(
+        ["git", "-C", str(root), "add", "mncs_env/sessions.py"], check=True,
+    )
+    subprocess.run(
+        ["git", "-C", str(root), "commit", "--quiet", "-m", message], check=True,
+    )
+    return subprocess.check_output(
+        ["git", "-C", str(root), "rev-parse", "HEAD"], text=True,
+    ).strip()
+
+
+def test_environment_source_activates_independent_checkout_while_main_is_dirty(
+    tmp_path: Path,
+) -> None:
+    workspace, configured_root = _environment_source_repo_on_main(tmp_path)
+    config = _config(tmp_path, repositories={"environment": "mncs-environment"})
+    source = configured_root / "mncs_env" / "sessions.py"
+    source.write_text("REVISION = 'dirty-main'\n", encoding="utf-8")
+
+    result = activate_environment_source(config)
+
+    operational = workspace / ".mncs" / "operational" / "mncs-environment"
+    assert result["activated"]["path"] == str(operational)
+    assert result["activated"]["revision"] == result["selection"]["main_revision"]
+    assert result["selection"]["reason"] == "active-main"
+    state_path = Path(result["state_path"])
+    assert state_path.is_file()
+    assert state_path.stat().st_mode & 0o777 == 0o600
+    assert source.read_text(encoding="utf-8") == "REVISION = 'dirty-main'\n"
+    assert (operational / "mncs_env" / "sessions.py").read_text(encoding="utf-8") == (
+        "REVISION = 'main'\n"
+    )
+    selection = resolve_environment_source(
+        config.environment_path, config.workspace_root,
+        state_path=environment_source_state_path(config),
+    )
+    assert selection.path == operational
+    assert selection.reason == "active-main"
+    status = environment_source_status(config)
+    assert status["available"] is True
+    assert status["selection"]["reason"] == "active-main"
+    assert status["active"]["path"] == str(operational)
+
+
+def test_environment_source_uses_last_known_good_ancestor_when_main_advances_dirty(
+    tmp_path: Path,
+) -> None:
+    _workspace, configured_root = _environment_source_repo_on_main(tmp_path)
+    config = _config(tmp_path, repositories={"environment": "mncs-environment"})
+    old_main = subprocess.check_output(
+        ["git", "-C", str(configured_root), "rev-parse", "HEAD"], text=True,
+    ).strip()
+    activated = activate_environment_source(config)
+    operational = Path(activated["activated"]["path"])
+
+    new_main = _commit_source(configured_root, "REVISION = 'new-main'\n", "Advance main")
+    (configured_root / "mncs_env" / "sessions.py").write_text(
+        "REVISION = 'uncommitted'\n", encoding="utf-8",
+    )
+
+    selection = resolve_environment_source(
+        config.environment_path, config.workspace_root,
+        state_path=environment_source_state_path(config),
+    )
+    assert selection.path == operational
+    assert selection.revision == old_main
+    assert selection.main_revision == new_main
+    assert selection.reason == "active-ancestor"
+
+    updated = activate_environment_source(config, revision=new_main)
+    assert updated["activated"]["path"] == str(operational)
+    assert updated["activated"]["revision"] == new_main
+    assert updated["previous"]["path"] == str(operational)
+    assert updated["previous"]["revision"] == old_main
+    assert updated["selection"]["reason"] == "active-main"
+
+
+def test_environment_source_activation_rejects_unmerged_revision_and_dirty_checkout(
+    tmp_path: Path,
+) -> None:
+    _workspace, configured_root = _environment_source_repo_on_main(tmp_path)
+    config = _config(tmp_path, repositories={"environment": "mncs-environment"})
+    subprocess.run(
+        ["git", "-C", str(configured_root), "checkout", "--quiet", "-b", "campaign/unmerged"],
+        check=True,
+    )
+    unmerged = _commit_source(configured_root, "REVISION = 'unmerged'\n", "Unmerged")
+    subprocess.run(
+        ["git", "-C", str(configured_root), "checkout", "--quiet", "main"], check=True,
+    )
+    with pytest.raises(ControlError, match="must be local main or an ancestor"):
+        activate_environment_source(config, revision=unmerged)
+
+    activated = activate_environment_source(config)
+    operational = Path(activated["activated"]["path"])
+    (operational / "untracked.txt").write_text("preserve\n", encoding="utf-8")
+    with pytest.raises(ControlError, match="existing operational checkout is dirty"):
+        activate_environment_source(config)
+
+
+def test_environment_source_state_cannot_select_unregistered_operational_lookalike(
+    tmp_path: Path,
+) -> None:
+    workspace, configured_root = _environment_source_repo_on_main(tmp_path)
+    config = _config(tmp_path, repositories={"environment": "mncs-environment"})
+    (configured_root / "mncs_env" / "sessions.py").write_text(
+        "REVISION = 'dirty-main'\n", encoding="utf-8",
+    )
+    lookalike = workspace / ".mncs" / "operational" / "lookalike"
+    lookalike.parent.mkdir(parents=True)
+    subprocess.run(
+        ["git", "clone", "--quiet", "--branch", "main", str(configured_root), str(lookalike)],
+        check=True,
+    )
+    revision = subprocess.check_output(
+        ["git", "-C", str(configured_root), "rev-parse", "refs/heads/main"], text=True,
+    ).strip()
+    state_path = environment_source_state_path(config)
+    state_path.parent.mkdir(parents=True, exist_ok=True)
+    state_path.write_text(json.dumps({
+        "schema_version": "mncs.control.environment-source/1",
+        "active": {
+            "path": str(lookalike), "revision": revision, "activated_at": "2026-12-23T00:00:00+00:00",
+        },
+        "last_known_good": None,
+        "previous": None,
+        "updated_at": "2026-12-23T00:00:00+00:00",
+    }), encoding="utf-8")
+    state_path.chmod(0o600)
+
+    with pytest.raises(ControlError, match="no clean registered checkout matches local main"):
+        resolve_environment_source(
+            config.environment_path, config.workspace_root, state_path=state_path,
+        )
 
 
 def _campaign_charter_result(
