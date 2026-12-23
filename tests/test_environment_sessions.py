@@ -42,17 +42,26 @@ _CONTROL_COMMON_DIRECTORY = Path(
 ).resolve()
 PROJECTS = _CONTROL_COMMON_DIRECTORY.parent.parent
 ENVIRONMENT = PROJECTS / "mncs-environment"
+RIGHTS = PROJECTS / "mncs-rights-provenance"
 
 needs_environment = pytest.mark.skipif(
     not (ENVIRONMENT / "mncs_env" / "sessions.py").is_file(),
     reason="sibling mncs-environment checkout is required",
+)
+needs_rights = pytest.mark.skipif(
+    not (RIGHTS / "src" / "mncs_rights_provenance" / "__init__.py").is_file(),
+    reason="sibling mncs-rights-provenance checkout is required",
 )
 
 
 def _config(tmp_path: Path, **overrides) -> ControlConfig:
     workspace = tmp_path / "projects"
     workspace.mkdir(exist_ok=True)
-    overrides.setdefault("repositories", {"environment": str(ENVIRONMENT)})
+    repositories = overrides.setdefault(
+        "repositories",
+        {"environment": str(ENVIRONMENT), "rights_provenance": str(RIGHTS)},
+    )
+    repositories.setdefault("rights_provenance", str(RIGHTS))
     return ControlConfig(
         workspace_root=workspace,
         sandbox_home=tmp_path / "sandbox-home",
@@ -66,6 +75,40 @@ def _config(tmp_path: Path, **overrides) -> ControlConfig:
         **overrides,
     )
 
+
+@needs_environment
+@needs_rights
+def test_environment_loader_imports_configured_rights_provider(tmp_path: Path) -> None:
+    config = _config(
+        tmp_path,
+        repositories={
+            "environment": str(ENVIRONMENT),
+            "rights_provenance": str(RIGHTS),
+        },
+    )
+    loaded = EnvironmentService(config)._pkg()
+    rights_module = sys.modules["mncs_rights_provenance"]
+    assert Path(rights_module.__file__).resolve() == (
+        RIGHTS / "src" / "mncs_rights_provenance" / "__init__.py"
+    ).resolve()
+    assert loaded.sessions is not None
+
+
+@needs_environment
+def test_environment_loader_fails_closed_without_rights_provider(tmp_path: Path) -> None:
+    config = _config(
+        tmp_path,
+        repositories={
+            "environment": str(ENVIRONMENT),
+            "rights_provenance": str(tmp_path / "missing-rights-provider"),
+        },
+    )
+
+    with pytest.raises(ControlError) as excinfo:
+        EnvironmentService(config)._pkg()
+
+    assert excinfo.value.code == "ENVIRONMENT_UNAVAILABLE"
+    assert "mncs_rights_provenance checkout unavailable" in str(excinfo.value)
 
 def test_control_read_activity_binds_to_authenticated_session_context(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
@@ -2691,7 +2734,10 @@ from mncs_control_mcp.environment_sessions import EnvironmentService
 root, state, environment, session_id, duplicate_id, task_identity = sys.argv[1:]
 service = EnvironmentService(ControlConfig(
     workspace_root=Path(root),
-    repositories={"environment": environment},
+    repositories={
+        "environment": environment,
+        "rights_provenance": str(Path(environment).parent / "mncs-rights-provenance"),
+    },
     environment_state_dir=Path(state),
 ))
 service.authenticated_principal_id = "principal-isolated-test"

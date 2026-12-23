@@ -334,7 +334,7 @@ def _load_flat_package(package: str, root: Path, submodules: tuple[str, ...] = (
                     pass
     raise ControlError(
         ENVIRONMENT_UNAVAILABLE,
-        f"mncs-environment checkout unavailable at {root}",
+        f"{package} checkout unavailable at {root}",
         details={"path": str(root)},
     )
 
@@ -442,6 +442,11 @@ class EnvironmentService:
         if self._closed:
             raise ControlError(ENVIRONMENT_UNAVAILABLE, "Environment service is closed")
         try:
+            # Environment's canonical authority and governance modules import
+            # Rights & Provenance at module load time. Load the configured
+            # provider first so this in-process path uses the same dependency
+            # source as the authenticated RPC subprocess path.
+            _load_flat_package("mncs_rights_provenance", self.rights_provenance_path)
             return _load_flat_package(PACKAGE, self.environment_path,
                                       ("sessions", "session_store", "entry", "claims",
                                        "campaign_selector", "selection"))
