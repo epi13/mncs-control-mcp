@@ -1566,11 +1566,9 @@ class EnvironmentService:
                 references_project = references_repository(snapshot, session_id)
                 checkout_matches = matches_working_checkout(snapshot, session_id)
                 if snapshot.get("authenticated_principal_id") != self.authenticated_principal_id:
-                    # Explicit campaign identities are globally unique and
-                    # always preserve foreign-owner refusal. Project discovery
-                    # may coexist with another principal on an independent
-                    # registered checkout when no active claim overlaps this
-                    # exact checkout.
+                    # A repository reference is not a checkout reservation.
+                    # Exclude unrelated principals from discovery. Exact links,
+                    # campaign collisions and overlapping claims remain guarded.
                     foreign_campaigns.add(identity)
                     overlapping_claim = any(
                         claim.get("repository") == repository
@@ -1579,7 +1577,6 @@ class EnvironmentService:
                     )
                     foreign_owner = (
                         foreign_owner or campaign_id is not None
-                        or (references_project and checkout_matches)
                         or overlapping_claim
                     )
                     continue
@@ -1924,7 +1921,7 @@ class EnvironmentService:
                     **({"task_selector": task_selector_projection}
                        if task_selector_projection is not None else {}),
                     "continuations": [],
-                    "next": "verify the campaign identity and that this repository belongs to its recorded work intent",
+                    "next": "supply the exact campaign_id for existing work or enter an independent Work Intent with a new campaign_id and task_identity",
                 }
 
             for cid in candidate_campaigns:
@@ -2162,7 +2159,7 @@ class EnvironmentService:
                     **({"task_selector": task_selector_projection}
                        if task_selector_projection is not None else {}),
                     "continuations": [],
-                    "next": "verify the campaign identity and that this repository belongs to its recorded work intent",
+                    "next": "supply the exact campaign_id for existing work or enter an independent Work Intent with a new campaign_id and task_identity",
                 }
             if campaign_id is not None or len(results) == 1:
                 result = results[0]

@@ -427,6 +427,20 @@ class Sandbox:
                     argv.extend(("--dir", environment_client_parent))
                     argv.extend(("--ro-bind", str(client_package),
                                  environment_client_parent + "/mncs_env"))
+                    # The CLI imports governance even for read-only continuation.
+                    rights_root = getattr(
+                        self.environment_rpc.environment_service, "rights_provenance_path", None
+                    )
+                    if rights_root is not None:
+                        root = Path(rights_root)
+                        source = root / "src"
+                        package = source / "mncs_rights_provenance"
+                        init = package / "__init__.py"
+                        if (init.is_file() and not any(p.is_symlink() for p in
+                                (root, source, package, init))
+                                and package.resolve().is_relative_to(self.policy.root.resolve())):
+                            argv.extend(("--ro-bind", str(package.resolve()),
+                                         environment_client_parent + "/mncs_rights_provenance"))
             safe_overrides.update({
                 "MNCS_ENV_PERSISTENCE_TRANSPORT": "control-rpc",
                 "MNCS_ENV_RPC_SOCKET": "/run/mncs-environment-rpc/environment.sock",

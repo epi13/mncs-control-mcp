@@ -1425,7 +1425,7 @@ def main() -> None:
             "Capabilities accepts preflight (one bound capability identity) and optional "
             "effect_repository to expose advisory checkout/effect/claim requirements "
             "without execution permission; live admission remains mandatory. "
-            "For first contact use continuation for existing work or enter for new work; "
+            "Use the exact checkout name as project (e.g. mncs-compiler for compiler work, not MNCS). For existing work supply campaign_id to continuation when known. Discovery lists only eligible contexts. Use enter for new work; "
             "Control assigns the authenticated consumer (do not supply consumer). "
             "Capabilities accepts summary=true with limit/offset for a bounded availability page, "
             "or capability for full detail of one identity. Inspect accepts section "

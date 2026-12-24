@@ -1235,6 +1235,8 @@ def test_campaign_continuation_returns_project_scoped_duplicate_capsules(tmp_pat
     ("active_claim_owners", "foreign_owner", "expected_status"),
     [
         (["ses_current"], None, "ready"),
+        (["ses_current"], "ses_previous", "ready"),
+        ([], "ses_previous", "ready"),
         (["ses_current", "ses_previous"], None, "ambiguous-campaigns"),
         (["ses_previous"], "ses_previous", "denied"),
     ],
@@ -1387,10 +1389,13 @@ def test_campaign_continuation_reselects_only_one_authenticated_live_checkout_cl
     assert result["status"] == expected_status
     if expected_status == "ready":
         assert result["campaign_id"] == "cmp-current"
-        assert result["selected_session_id"] == "ses_current"
-        assert result["selection_basis"] == (
-            "authenticated-project-checkout-live-claim-owner"
-        )
+        assert [row["session_id"] for row in result["continuations"]] == ["ses_current"]
+        assert "ses_previous" not in repr(result)
+        if active_claim_owners:
+            assert result["selected_session_id"] == "ses_current"
+            assert result["selection_basis"] == (
+                "authenticated-project-checkout-live-claim-owner"
+            )
     else:
         assert result.get("selected_session_id") is None
     assert store.closed is True
@@ -2070,6 +2075,10 @@ def test_campaign_continuation_hides_foreign_session_identity(tmp_path: Path) ->
 
     assert excinfo.value.code == "ENVIRONMENT_AUTHORITY_DENIED"
     assert "ses_foreign_secret" not in repr(excinfo.value.details)
+    discovery = service.campaign_continuation("mncs-control-mcp")
+    assert discovery["status"] == "not-found"
+    assert discovery["continuations"] == []
+    assert "ses_foreign_secret" not in repr(discovery)
     next_step = excinfo.value.details["next"]
     assert "explicit handoff" in next_step
     assert "new campaign_id and task_identity" in next_step

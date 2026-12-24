@@ -129,14 +129,17 @@ def test_real_bwrap_blocks_home_and_project_sibling_mutation(config) -> None:
     assert enabled is True
 
 
-@pytest.mark.requires_bwrap_namespace
-def test_environment_grant_is_mounted_only_in_its_execution(config) -> None:
+def _prepare_client_grant(config):
     project = config.workspace_root / "alpha"
     project.mkdir()
     environment_root = config.workspace_root / "environment-client"
     client_package = environment_root / "mncs_env"
     client_package.mkdir(parents=True)
-    (client_package / "__init__.py").write_text("VALUE = 'mounted-client'\n")
+    rights = config.workspace_root / "custom-rights"
+    package = rights / "src" / "mncs_rights_provenance"
+    package.mkdir(parents=True)
+    (package / "__init__.py").write_text("VALUE = 'mounted-client'\n")
+    (client_package / "__init__.py").write_text("from mncs_rights_provenance import VALUE\n")
     policy = WorkspacePolicy(config)
     private_root = Path(tempfile.mkdtemp(prefix="mncsr-", dir="/tmp"))
     endpoint_config = replace(
@@ -148,6 +151,7 @@ def test_environment_grant_is_mounted_only_in_its_execution(config) -> None:
         environment_service=SimpleNamespace(
             state_dir=config.job_state_path.parent / "env-state",
             environment_path=environment_root,
+            rights_provenance_path=rights,
         ),
         policy=policy,
     )
@@ -163,6 +167,25 @@ def test_environment_grant_is_mounted_only_in_its_execution(config) -> None:
         network=False,
         environment_rpc_grant=grant,
     )
+    return project, policy, private_root, rpc, grant, argv
+
+
+def test_configured_rights_package_mounted_read_only_with_cli(config):
+    _, _, private_root, rpc, grant, argv = _prepare_client_grant(config)
+    try:
+        destination = "/run/mncs-environment-rpc/python/mncs_rights_provenance"
+        pos = argv.index(destination)
+        assert argv[pos - 2] == "--ro-bind"
+        assert Path(argv[pos - 1]) == config.workspace_root / "custom-rights/src/mncs_rights_provenance"
+    finally:
+        rpc.revoke_grant(grant)
+        rpc.close()
+        shutil.rmtree(private_root)
+
+
+@pytest.mark.requires_bwrap_namespace
+def test_environment_grant_is_mounted_only_in_its_execution(config) -> None:
+    project, policy, private_root, rpc, grant, argv = _prepare_client_grant(config)
     process = subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env={})
     try:
         deadline = time.monotonic() + 3

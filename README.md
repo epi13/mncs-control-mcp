@@ -600,3 +600,16 @@ Control forwards the service setting to authenticated Environment subprocesses
 and checks the configured Rights source during activation and fallback.
 A runtime missing the configured adapter is ineligible for that deployment.
 Use compatible operational revisions before enabling this setting.
+
+### Project discovery and campaign selection
+
+Use the immediate checkout name (for example, `mncs-compiler`) as the project.
+When known, supply the exact campaign ID. A fresh session-scoped inspection
+first runs continuation. Discovery excludes unrelated participants' sessions,
+including references to the same checkout with no overlapping active claim.
+Explicit foreign campaigns, mixed-principal campaign identities and overlapping
+active claims retain their existing checks. Ambiguous results require an exact
+selector. Discovery never transfers a session or reserves a checkout.
+
+The protected terminal mounts the configured Rights package read-only beside
+the Environment CLI for project executions with an RPC grant.
