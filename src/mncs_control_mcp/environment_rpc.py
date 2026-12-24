@@ -257,11 +257,14 @@ class EnvironmentRPCServer:
         self.audit_log = audit_log
         self.socket_path = Path(config.environment_rpc_socket).expanduser().resolve()
         self.token_root = self.socket_path.parent / "grants"
-        stable = json.dumps(
-            {"service": "mncs-control-environment-principal/1",
-             "uid": os.getuid(), "state_dir": str(environment_service.state_dir.resolve())},
-            sort_keys=True,
-        ).encode()
+        # The namespace belongs to the operator configuration, never request
+        # metadata. Preserve the exact original principal when it is absent.
+        subject = {"service": "mncs-control-environment-principal/1",
+                   "uid": os.getuid(), "state_dir": str(environment_service.state_dir.resolve())}
+        namespace = config.environment_principal_namespace
+        if namespace is not None:
+            subject["namespace"] = namespace
+        stable = json.dumps(subject, sort_keys=True).encode()
         self.principal_id = "ctrl_" + hashlib.sha256(stable).hexdigest()[:32]
         self._lock = threading.RLock()
         self._grants: dict[str, _GrantRecord] = {}
@@ -378,6 +381,8 @@ class EnvironmentRPCServer:
             "state": "ready" if available else "unavailable",
             "authorization": "per-execution-grant-and-peer-credentials",
             "principal_id": self.principal_id,
+            "principal_scope": ("configured-instance" if self.config.environment_principal_namespace
+                                else "shared-service"),
             "store_mutation": self._store_mutation_status(),
             "agent_mcp": {
                 "state": "unobserved",

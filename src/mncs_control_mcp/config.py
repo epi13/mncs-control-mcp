@@ -194,6 +194,7 @@ class ControlConfig:
         return self.workspace_root / self.repositories.get("language", "mncs-language")
 
     environment_state_dir: Path | None = None
+    environment_principal_namespace: str | None = None
     environment_rpc_socket: Path = field(
         default_factory=lambda: Path.home() / ".local" / "state" / "mncs-control-mcp" / "environment-rpc" / "environment.sock"
     )
@@ -276,6 +277,11 @@ def load_config(path: Path | str | None = None) -> ControlConfig:
     mncs = _table(raw, "mncs")
     repos = _table(mncs, "repos") if "repos" in mncs else _table(raw, "repos")
     integration = _table(raw, "integration")
+    namespace = integration.get("environment_principal_namespace")
+    if namespace is not None and (
+        not isinstance(namespace, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}", namespace)
+    ):
+        raise ControlError("CONFIG_INVALID", "invalid integration.environment_principal_namespace")
     limits = _table(raw, "limits")
     journal = _table(raw, "journal")
 
@@ -560,6 +566,7 @@ def load_config(path: Path | str | None = None) -> ControlConfig:
             Path.home() / ".local" / "state" / "mncs-commons" / "commons-operator.sock",
         ),
         commons_service_timeout_seconds=commons_timeout,
+        environment_principal_namespace=namespace,
         environment_rpc_socket=state_path(
             integration,
             "environment_rpc_socket",
