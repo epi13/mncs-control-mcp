@@ -8608,6 +8608,10 @@ def test_grant_files_live_outside_shared_sandbox_home(tmp_path: Path) -> None:
             "state": "ready",
             "authorization": "per-execution-grant-and-peer-credentials",
             "principal_id": server.principal_id,
+            "client_principals_enabled": True,
+            "principal_scope": "shared-service",
+            "structured_rpc_protocol": "mncs.environment.rpc/2",
+            "supported_protocols": ["argv/1", "structured/2"],
             "store_mutation": {"state": "store-missing", "code": "store-missing"},
             "agent_mcp": {
                 "state": "unobserved",

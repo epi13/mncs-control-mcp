@@ -414,6 +414,13 @@ def test_phase6_hardening_traversal_unrevoke_v2_scope_and_legacy_revocation(tmp_
                 with pytest.raises(ControlError) as exc_imp:
                     gate.admit("file_write", call_kwargs={"path": "alpha/imp.txt"})
                 assert exc_imp.value.code == "EFFECT_ADMISSION_DENIED"
+                details = exc_imp.value.details
+                assert details["reason"] == "rights_provider_import_failed"
+                assert details["evaluation"] == "not_run"
+                assert details["relational_outcome"] == "Decline"
+                assert "file_read" in details["next"]
+                assert tools_by_name["system_status"]()["effect_admission"]["rights_provider"]["status"] == "unavailable"
+                assert not (workspace / "alpha/imp.txt").exists()
 
             # Revoked parent cannot delegate or be activated
             registry.revoke_principal(p.principal_id, reason="p6-test")

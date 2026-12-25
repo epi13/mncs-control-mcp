@@ -21,6 +21,21 @@ Semantic sources and ownership: `.mncs/projections.json`.
 
 The default workspace is `$HOME/Documents/Projects`. MNCS repositories retain aliases and specialized adapters, but any real project below the workspace can use the general development tools.
 
+### Effect admission readiness
+
+Control needs the approved Rights provider in its own Python runtime. Check
+`system_status.effect_admission.rights_provider` separately from tool coverage.
+An import failure keeps effects denied and reports `rights_provider_import_failed`
+with `evaluation=not_run`. This distinguishes an unavailable evaluator from
+an evaluated denial. Scoped reads remain subject to their ordinary checks.
+
+Verify the service interpreter with
+`.venv/bin/python -I -c 'from mncs_rights_provenance import relations'`.
+Provision a reviewed provider build into that environment before restarting
+the service. A provider visible only to a child Environment process cannot
+satisfy admission in the parent. Never load code from the requested project
+to decide whether an effect on that project is authorized.
+
 ## Architecture
 
 ```text

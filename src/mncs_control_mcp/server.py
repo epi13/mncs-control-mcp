@@ -24,6 +24,7 @@ from .effect_admission import (
     STRUCTURED_RPC_PROTOCOL,
     EffectAdmissionGate,
     PrincipalRegistry,
+    relations_provider_status,
 )
 from .environment_rpc import EnvironmentRPCServer
 from .environment_sessions import EnvironmentService
@@ -837,6 +838,7 @@ def build_server(config: ControlConfig | None = None) -> Any:
                 "forge": integrations.forge.status(),
                 "environment_persistence": environment_rpc.status(),
                 "effect_admission": {
+                    "rights_provider": relations_provider_status(),
                     "mediated_mutating_tools": len(MUTATING_TOOL_EFFECTS),
                     "unmediated_mutating_tools": sum(
                         1

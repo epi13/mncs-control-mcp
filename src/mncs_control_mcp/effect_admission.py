@@ -435,6 +435,31 @@ class PrincipalRegistry:
             return self._principals.get(principal_id)
 
 
+def _relations_provider():
+    try:
+        from mncs_rights_provenance import relations
+    except ImportError:
+        return None
+    return relations
+
+
+def relations_provider_status() -> dict[str, str]:
+    """Import availability only. Never authorize an effect from this observation."""
+    if _relations_provider() is not None:
+        return {"status": "importable"}
+    return _unavailable_provider()
+
+
+def _unavailable_provider() -> dict[str, str]:
+    return {
+        "status": "unavailable",
+        "reason": "rights_provider_import_failed",
+        "provider": "mncs_rights_provenance.relations",
+        "next": "Check the approved Rights installation in the Control interpreter. "
+                "For inspection use file_read within the granted project.",
+    }
+
+
 def _evaluate_native_relation(
     *,
     principal_id: str,
@@ -446,11 +471,14 @@ def _evaluate_native_relation(
     evidence_digest: str,
 ) -> str:
     """Evaluate exact-effect relational outcome via `mncs_rights_provenance.relations`."""
-    try:
-        from mncs_rights_provenance import relations
-    except ImportError:
-        # Fail closed when canonical Rights & Provenance package is unavailable.
-        return "Decline"
+    relations = _relations_provider()
+    if relations is None:
+        raise ControlError(
+            "EFFECT_ADMISSION_DENIED",
+            f"Control cannot evaluate {intent}: Rights provider unavailable",
+            details={"tool": intent, "relational_outcome": "Decline",
+                     "evaluation": "not_run", **_unavailable_provider()},
+        )
 
     eff = relations.Effect(resource, revision, action)
     verdict = relations.Verdict.PASS if permitted else relations.Verdict.FAIL
