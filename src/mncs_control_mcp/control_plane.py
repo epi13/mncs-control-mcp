@@ -447,10 +447,16 @@ class ControlPlaneService:
 
         def run_provider(command: Sequence[str], payload: bytes, timeout: float) -> ProviderRun:
             argv = list(command)
+            confined_project = "mncs-control-mcp" if (self.policy.root / "mncs-control-mcp").is_dir() else None
+            if confined_project is None and not self.config.allow_workspace_scope:
+                raise ControlError(
+                    "EFFECT_ADMISSION_DENIED",
+                    "specialist shadow execution requires a confined project or explicit workspace scope",
+                )
             result = self.sandbox.run(
                 shlex.join(argv),
-                scope="workspace",
-                project=None,
+                scope="project" if confined_project is not None else "workspace",
+                project=confined_project,
                 cwd=".",
                 timeout_seconds=timeout,
                 network=False,

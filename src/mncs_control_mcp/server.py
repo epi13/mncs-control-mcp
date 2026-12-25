@@ -19,6 +19,12 @@ from .audit import AuditLog
 from .config import ControlConfig, load_config
 from .control_plane import ControlPlaneService
 from .deployment import repository_revision
+from .effect_admission import (
+    MUTATING_TOOL_EFFECTS,
+    STRUCTURED_RPC_PROTOCOL,
+    EffectAdmissionGate,
+    PrincipalRegistry,
+)
 from .environment_rpc import EnvironmentRPCServer
 from .environment_sessions import EnvironmentService
 from .errors import ControlError
@@ -120,6 +126,13 @@ def build_server(config: ControlConfig | None = None) -> Any:
         _shutdown_server()
         raise
     environment_sessions.authenticated_principal_id = environment_rpc.principal_id
+    principal_registry = PrincipalRegistry(environment_rpc.principal_id)
+    effect_admission = EffectAdmissionGate(
+        registry=principal_registry,
+        workspace_root=policy.root,
+        environment_rpc=environment_rpc,
+    )
+    environment_rpc.attach_effect_admission(principal_registry, effect_admission)
     sandbox.environment_rpc = environment_rpc
     atexit.register(_shutdown_server)
     control_plane = ControlPlaneService(
@@ -161,10 +174,27 @@ def build_server(config: ControlConfig | None = None) -> Any:
     ) -> object:
         started = time.monotonic()
         LOGGER.info("MCP call received tool=%s", name)
+        admission_details: dict[str, object] = {}
         try:
+            if name in MUTATING_TOOL_EFFECTS:
+                receipt = effect_admission.admit(
+                    name,
+                    args_metadata=audit_metadata,
+                    call_kwargs=kwargs,
+                    call_args=args,
+                )
+                admission_details = {
+                    "admission_id": receipt.admission_id,
+                    "principal_id": receipt.principal_id,
+                    "delegated_from": receipt.delegated_from,
+                    "effect_action": receipt.action,
+                    "effect_resource": receipt.resource,
+                    "admission_digest": receipt.evidence_digest,
+                }
             result = function(*args, **kwargs)
             bounded = _bounded_response(result, selected.max_response_bytes)
             details = dict(audit_metadata or {})
+            details.update(admission_details)
             if isinstance(result, dict):
                 for key in ("exit_code", "job_id", "scope", "project", "cwd", "network", "timed_out"):
                     if key in result:
@@ -184,6 +214,7 @@ def build_server(config: ControlConfig | None = None) -> Any:
             return bounded
         except ControlError as exc:
             details = dict(audit_metadata or {})
+            details.update(admission_details)
             if name == "git_merge" and isinstance(exc.details, dict):
                 # Capture bounded evidence about a rejected merge attempt,
                 # including whether Git restored the original clean tree.
@@ -200,12 +231,14 @@ def build_server(config: ControlConfig | None = None) -> Any:
             LOGGER.info("MCP call completed tool=%s success=false code=%s", name, exc.code)
             return exc.as_dict()
         except Exception as exc:
+            err_details = dict(audit_metadata or {})
+            err_details.update(admission_details)
             audit.record(
                 name,
                 success=False,
                 error="INTEGRATION_FAILURE",
                 duration_seconds=round(time.monotonic() - started, 3),
-                **(audit_metadata or {}),
+                **err_details,
             )
             LOGGER.exception("MCP call failed tool=%s", name)
             return {"error": "INTEGRATION_FAILURE", "message": redact_text(str(exc))}
@@ -803,6 +836,14 @@ def build_server(config: ControlConfig | None = None) -> Any:
                 "fabric": fabric,
                 "forge": integrations.forge.status(),
                 "environment_persistence": environment_rpc.status(),
+                "effect_admission": {
+                    "mediated_mutating_tools": len(MUTATING_TOOL_EFFECTS),
+                    "unmediated_mutating_tools": 0,
+                    "operator_principal_id": environment_rpc.principal_id,
+                    "default_client_principal_id": principal_registry.default_client_principal.principal_id,
+                    "active_principal_id": principal_registry.active_principal_id(),
+                    "structured_rpc_protocol": STRUCTURED_RPC_PROTOCOL,
+                },
                 "server": {
                     "name": selected.name,
                     "version": __version__,
@@ -1064,6 +1105,8 @@ def build_server(config: ControlConfig | None = None) -> Any:
     server._control_processes = processes
     server._control_environment_rpc = environment_rpc
     server._control_environment_sessions = environment_sessions
+    server._control_principal_registry = principal_registry
+    server._control_effect_admission = effect_admission
     server._control_close = _shutdown_server
     return server
 

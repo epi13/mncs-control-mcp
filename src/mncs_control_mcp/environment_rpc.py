@@ -28,6 +28,11 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from .effect_admission import (
+    STRUCTURED_RPC_PROTOCOL,
+    EffectAdmissionGate,
+    PrincipalRegistry,
+)
 from .environment_sessions import _claim_matches_working_checkout
 from .errors import ControlError
 from .native_application_contract import canonical_native_application_call
@@ -238,6 +243,7 @@ class _GrantRecord:
     client_pid: int | None = None
     client_start_ticks: str | None = None
     bound_session_id: str | None = None
+    client_principal_id: str | None = None
     selection_lock: threading.RLock = field(default_factory=threading.RLock, repr=False)
 
 
@@ -266,6 +272,8 @@ class EnvironmentRPCServer:
             subject["namespace"] = namespace
         stable = json.dumps(subject, sort_keys=True).encode()
         self.principal_id = "ctrl_" + hashlib.sha256(stable).hexdigest()[:32]
+        self.principal_registry = PrincipalRegistry(self.principal_id)
+        self.effect_admission: EffectAdmissionGate | None = None
         self._lock = threading.RLock()
         self._grants: dict[str, _GrantRecord] = {}
         self._request_condition = threading.Condition(threading.RLock())
@@ -282,6 +290,16 @@ class EnvironmentRPCServer:
         self._closed = False
         self._close_done = threading.Event()
         self._closing_thread_id: int | None = None
+
+    def attach_effect_admission(
+        self,
+        registry: PrincipalRegistry,
+        gate: EffectAdmissionGate,
+    ) -> None:
+        """Bind the shared authenticated client principal registry & effect admission gate."""
+        with self._lock:
+            self.principal_registry = registry
+            self.effect_admission = gate
 
     def start(self) -> None:
         with self._lock:
@@ -383,6 +401,9 @@ class EnvironmentRPCServer:
             "principal_id": self.principal_id,
             "principal_scope": ("configured-instance" if self.config.environment_principal_namespace
                                 else "shared-service"),
+            "client_principals_enabled": True,
+            "supported_protocols": ["argv/1", "structured/2"],
+            "structured_rpc_protocol": STRUCTURED_RPC_PROTOCOL,
             "store_mutation": self._store_mutation_status(),
             "agent_mcp": {
                 "state": "unobserved",
@@ -468,6 +489,21 @@ class EnvironmentRPCServer:
             token_file.unlink(missing_ok=True)
             raise
         sandbox_root = "/workspace" if resolution.scope == "workspace" else f"/workspace/{resolution.project}"
+        start_ticks = self._proc_start_ticks(client_pid) if client_pid is not None else None
+        allowed_projects = (
+            [str(resolution.project)]
+            if resolution.scope == "project" and getattr(resolution, "project", None)
+            else None
+        )
+        client_principal = self.principal_registry.issue_client_principal(
+            client_id=f"rpc-grant:{grant_id}",
+            peer_pid=client_pid,
+            peer_start_ticks=start_ticks,
+            working_root=str(working_root.resolve()) if working_root is not None else None,
+            allowed_projects=allowed_projects,
+            allow_workspace_scope=(resolution.scope == "workspace"),
+            allow_network=False,
+        )
         record = _GrantRecord(
             grant_id=grant_id,
             principal_id=self.principal_id,
@@ -479,9 +515,8 @@ class EnvironmentRPCServer:
             token_file=token_file,
             working_root=working_root.resolve() if working_root is not None else None,
             client_pid=client_pid,
-            client_start_ticks=(
-                self._proc_start_ticks(client_pid) if client_pid is not None else None
-            ),
+            client_start_ticks=start_ticks,
+            client_principal_id=client_principal.principal_id,
         )
         if record.client_pid is not None and record.client_start_ticks is None:
             token_file.unlink(missing_ok=True)
@@ -1278,7 +1313,10 @@ class EnvironmentRPCServer:
             if (self.audit_log is not None and request is not None
                     and local_record is not None and local_record.client_pid is not None):
                 argv = request.get("argv")
-                command = argv[0] if isinstance(argv, list) and argv else "unknown"
+                if request.get("protocol") == STRUCTURED_RPC_PROTOCOL:
+                    command = f"rpc2:{request.get('operation', 'unknown')}"
+                else:
+                    command = argv[0] if isinstance(argv, list) and argv else "unknown"
                 result = response.get("result") if isinstance(response, dict) else None
                 successful = (
                     response.get("ok") is True
@@ -5181,6 +5219,198 @@ class EnvironmentRPCServer:
                 result.append(item)
         return result
 
+    def _dispatch_structured(
+        self,
+        request: dict[str, Any],
+        *,
+        grant: _GrantRecord,
+        request_id: str,
+        peer_uid: int,
+        peer_pid: int | None,
+    ) -> dict[str, Any]:
+        """Typed structured RPC v2 (`mncs.environment.rpc/2`) without CLI argv translation."""
+        operation = request.get("operation")
+        if not isinstance(operation, str) or not operation:
+            raise ControlError(
+                "ENVIRONMENT_RPC_INVALID_REQUEST",
+                "structured RPC request requires a non-empty operation name",
+            )
+        params = request.get("params")
+        if params is None:
+            params = {}
+        if not isinstance(params, dict):
+            raise ControlError(
+                "ENVIRONMENT_RPC_INVALID_REQUEST",
+                "structured RPC params must be a JSON object",
+            )
+        allowed_ops = frozenset({
+            "status",
+            "principal_info",
+            "claims",
+            "inspect",
+            "continuation",
+            "preflight",
+            "invoke_dry_run",
+            "check_effect",
+        })
+        if operation not in allowed_ops:
+            raise ControlError(
+                "ENVIRONMENT_RPC_INVALID_REQUEST",
+                f"unsupported structured RPC operation {operation!r}",
+                details={"supported_operations": sorted(allowed_ops)},
+            )
+        client_principal_id = grant.client_principal_id or grant.principal_id
+        if grant.client_principal_id and self.principal_registry.is_revoked(grant.client_principal_id):
+            raise ControlError(
+                "EFFECT_ADMISSION_DENIED",
+                f"client principal {grant.client_principal_id} or its ancestor is revoked",
+            )
+        content_digest = hashlib.sha256(json.dumps(
+            {
+                "protocol": STRUCTURED_RPC_PROTOCOL,
+                "operation": operation,
+                "params": params,
+                "principal_id": grant.principal_id,
+                "client_principal_id": client_principal_id,
+                "host_root": str(grant.host_root),
+                "scope": grant.scope,
+            },
+            sort_keys=True,
+            separators=(",", ":"),
+        ).encode()).hexdigest()
+        with self._request_condition:
+            while request_id in self._active_requests:
+                finished = self._request_condition.wait(timeout=250.0)
+                if request_id not in self._active_requests:
+                    break
+                if not finished:
+                    raise ControlError(
+                        "ENVIRONMENT_PUBLICATION_AMBIGUOUS",
+                        "matching structured Environment RPC request is still in flight",
+                    )
+            prior = self._request_records.get(request_id)
+            if prior is not None:
+                prior_principal, prior_digest, cached_response = prior
+                if prior_principal != client_principal_id or prior_digest != content_digest:
+                    raise ControlError(
+                        "ENVIRONMENT_RPC_REQUEST_CONFLICT",
+                        "request identity is already bound to another structured operation",
+                    )
+                self._request_records.move_to_end(request_id)
+                return cached_response
+            self._active_requests.add(request_id)
+        try:
+            payload: dict[str, Any]
+            if operation == "status":
+                payload = {
+                    **self.status(),
+                    "grant_id": grant.grant_id,
+                    "scope": grant.scope,
+                    "host_root": str(grant.host_root),
+                    "client_principal_id": client_principal_id,
+                }
+            elif operation == "principal_info":
+                rec = self.principal_registry.get(client_principal_id)
+                payload = {
+                    "principal_id": client_principal_id,
+                    "operator_principal_id": grant.principal_id,
+                    "delegated_from": rec.delegated_from if rec else grant.principal_id,
+                    "allowed_projects": sorted(rec.allowed_projects) if rec and rec.allowed_projects is not None else None,
+                    "allowed_actions": sorted(rec.allowed_actions) if rec else [],
+                    "allow_workspace_scope": rec.allow_workspace_scope if rec else False,
+                    "allow_network": rec.allow_network if rec else False,
+                    "delegation_depth": rec.delegation_depth if rec else 0,
+                    "revoked": self.principal_registry.is_revoked(client_principal_id),
+                }
+            elif operation == "claims":
+                payload = self.environment_service.list_claims()
+            elif operation == "inspect":
+                session_id = params.get("session_id")
+                if not isinstance(session_id, str) or not session_id:
+                    raise ControlError("ENVIRONMENT_RPC_INVALID_REQUEST", "inspect requires session_id")
+                self._authorize_session(session_id, grant.principal_id)
+                payload = self.environment_service.inspect(session_id)
+            elif operation == "continuation":
+                repository = params.get("repository") or (
+                    grant.host_root.name if grant.scope == "project" else None
+                )
+                if not isinstance(repository, str) or not repository:
+                    raise ControlError("ENVIRONMENT_RPC_INVALID_REQUEST", "continuation requires repository")
+                payload = self.environment_service.campaign_continuation(
+                    repository=repository,
+                    campaign_id=params.get("campaign_id"),
+                    task_identity=params.get("task_identity"),
+                    working_checkout=params.get("working_checkout"),
+                )
+            elif operation in {"preflight", "invoke_dry_run"}:
+                session_id = params.get("session_id")
+                capability_id = params.get("capability_id")
+                if not isinstance(session_id, str) or not session_id:
+                    raise ControlError("ENVIRONMENT_RPC_INVALID_REQUEST", f"{operation} requires session_id")
+                if not isinstance(capability_id, str) or not capability_id:
+                    raise ControlError("ENVIRONMENT_RPC_INVALID_REQUEST", f"{operation} requires capability_id")
+                self._authorize_session(session_id, grant.principal_id)
+                pkg = self.environment_service._pkg()
+                sessions_mod = self.environment_service._sessions()
+                store = self.environment_service._store(pkg)
+                try:
+                    session = self.environment_service._open_session(sessions_mod, store, session_id)
+                    if operation == "preflight":
+                        payload = session.capability_preflight(
+                            capability_id,
+                            effect_repository=params.get("effect_repository"),
+                            arguments=params.get("arguments"),
+                        )
+                    else:
+                        payload = session.invoke(
+                            capability_id,
+                            arguments=params.get("arguments"),
+                            effect_repository=params.get("effect_repository"),
+                            dry_run=True,
+                        )
+                finally:
+                    self.environment_service._release_pooled_store(pkg, store)
+            elif operation == "check_effect":
+                tool_name = params.get("tool")
+                if not isinstance(tool_name, str) or not tool_name:
+                    raise ControlError("ENVIRONMENT_RPC_INVALID_REQUEST", "check_effect requires tool")
+                if self.effect_admission is None:
+                    gate = EffectAdmissionGate(
+                        registry=self.principal_registry,
+                        workspace_root=Path(self.config.workspace_root),
+                        environment_rpc=self,
+                    )
+                else:
+                    gate = self.effect_admission
+                receipt = gate.admit(
+                    tool_name,
+                    args_metadata=params.get("metadata") if isinstance(params.get("metadata"), dict) else None,
+                    call_kwargs=params.get("kwargs") if isinstance(params.get("kwargs"), dict) else None,
+                    principal_id=client_principal_id,
+                    session_id=params.get("session_id") if isinstance(params.get("session_id"), str) else None,
+                )
+                payload = receipt.as_dict()
+            else:  # pragma: no cover
+                raise ControlError("ENVIRONMENT_RPC_INVALID_REQUEST", f"unknown operation {operation!r}")
+
+            response = {
+                "ok": True,
+                "protocol": STRUCTURED_RPC_PROTOCOL,
+                "operation": operation,
+                "principal_id": client_principal_id,
+                "operator_principal_id": grant.principal_id,
+                "result": payload,
+            }
+            with self._request_condition:
+                self._request_records[request_id] = (client_principal_id, content_digest, response)
+                while len(self._request_records) > 256:
+                    self._request_records.popitem(last=False)
+            return response
+        finally:
+            with self._request_condition:
+                self._active_requests.discard(request_id)
+                self._request_condition.notify_all()
+
     def dispatch(
         self, request: dict[str, Any], *, peer_uid: int,
         peer_pid: int | None = None,
@@ -5193,6 +5423,14 @@ class EnvironmentRPCServer:
             request_id = request.get("request_id")
             if not isinstance(request_id, str) or not request_id.startswith("req_") or len(request_id) > 80:
                 raise ControlError("ENVIRONMENT_RPC_INVALID_REQUEST", "stable request identity is invalid")
+            if request.get("protocol") == STRUCTURED_RPC_PROTOCOL:
+                return self._dispatch_structured(
+                    request,
+                    grant=grant,
+                    request_id=request_id,
+                    peer_uid=peer_uid,
+                    peer_pid=peer_pid,
+                )
             argv = request.get("argv")
             request_session_id = self._request_session(
                 argv, bound_session_id=grant.bound_session_id,
