@@ -915,6 +915,8 @@ class LocalEnvironmentMCP:
         result = response.get("result")
         if not isinstance(result, dict):
             return None
+        if response.get("protocol") == "mncs.environment.rpc/2":
+            return result
         stdout = result.get("stdout")
         if isinstance(stdout, str):
             try:
@@ -1242,6 +1244,66 @@ class LocalEnvironmentMCP:
             },
         }
 
+    def _structured_rpc(
+        self,
+        context: _ProjectContext,
+        *,
+        request_id: str,
+        operation: str,
+        params: dict[str, Any],
+    ) -> dict[str, Any] | None:
+        """Send a typed `mncs.environment.rpc/2` request; fall back to v1 only if unsupported."""
+        reply = _rpc(
+            self.socket_path,
+            {
+                "protocol": "mncs.environment.rpc/2",
+                "grant": context.grant,
+                "request_id": request_id,
+                "operation": operation,
+                "params": params,
+            },
+        )
+        if reply.get("ok") is True:
+            return reply
+        error = reply.get("error")
+        if isinstance(error, dict) and error.get("code") == "ENVIRONMENT_RPC_INVALID_REQUEST":
+            msg = str(error.get("message") or "").lower()
+            if "unsupported" in msg or "protocol" in msg:
+                return None
+        return reply
+
+    def invoke_structured(
+        self,
+        project: str,
+        operation: str,
+        params: dict[str, Any] | None = None,
+        cwd: str = "",
+    ) -> dict[str, Any]:
+        """Direct typed `mncs.environment.rpc/2` client call without CLI argv translation."""
+        try:
+            if cwd:
+                cwd = _relative_path(cwd, "cwd")
+            context = self._context(project, cwd)
+            request_id = "req_" + secrets.token_hex(16)
+            reply = _rpc(
+                self.socket_path,
+                {
+                    "protocol": "mncs.environment.rpc/2",
+                    "grant": context.grant,
+                    "request_id": request_id,
+                    "operation": operation,
+                    "params": dict(params or {}),
+                },
+            )
+            return self._present(operation, reply)
+        except _OwnerRPCError as error:
+            return self._response_error(error.response)
+        except (ConnectionError, OSError, ValueError, TypeError) as error:
+            return {"ok": False, "error": {
+                "code": "ENVIRONMENT_LOCAL_BRIDGE_FAILED",
+                "message": str(error)[:1200],
+            }}
+
     def invoke(
         self, project: str, operation: str,
         arguments: dict[str, Any] | None = None, cwd: str = "",
@@ -1312,6 +1374,21 @@ class LocalEnvironmentMCP:
             request_id = "req_" + secrets.token_hex(16)
             if operation == "retire" and "request_id" in operation_values:
                 request_id = operation_values["request_id"]
+            if (
+                os.environ.get("MNCS_ENV_RPC_V2") == "1"
+                and operation == "inspect"
+                and "section" not in operation_values
+                and operation_values.get("compact") is not True
+                and context.selected_session_id
+            ):
+                v2_reply = self._structured_rpc(
+                    context,
+                    request_id=request_id,
+                    operation="inspect",
+                    params={"session_id": context.selected_session_id},
+                )
+                if v2_reply is not None:
+                    return self._present(operation, v2_reply, detailed_inspection=False, binding_detail=False)
             argv, uses_session = _build_argv(
                 operation, operation_values, context, project,
                 project_identity=context.repository_identity,

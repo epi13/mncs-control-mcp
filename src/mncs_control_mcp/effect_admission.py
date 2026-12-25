@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import secrets
 import threading
 import time
@@ -33,17 +34,18 @@ from .errors import ControlError
 
 STRUCTURED_RPC_PROTOCOL = "mncs.environment.rpc/2"
 
-# Complete inventory of all 44 mutating / destructive / process-launching /
+# Complete inventory of all 45 mutating / destructive / process-launching /
 # network-mutating tools registered on `server.py`. Every tool listed here is
 # mediated by `EffectAdmissionGate.admit(...)` inside `server.py::invoke()`.
 MUTATING_TOOL_EFFECTS: dict[str, tuple[str, str]] = {
-    # Filesystem mutations
+    # Filesystem / journal bundle mutations
     "file_write": ("write", "filesystem"),
     "file_patch": ("mutate", "filesystem"),
     "file_mkdir": ("write", "filesystem"),
     "file_move": ("mutate", "filesystem"),
     "file_copy": ("write", "filesystem"),
     "file_delete": ("delete", "filesystem"),
+    "journal_context_collect": ("write", "journal"),
     # Workspace / project / storage mutations
     "project_create": ("write", "workspace"),
     "workspace_storage_reclaim": ("delete", "workspace"),
@@ -88,6 +90,13 @@ MUTATING_TOOL_EFFECTS: dict[str, tuple[str, str]] = {
     "env_resume": ("mutate", "environment"),
     "env_claim_acquire": ("mutate", "environment"),
     "env_claim_release": ("mutate", "environment"),
+}
+
+# Internal opt-in side-effecting sub-operations invoked inside otherwise read-only tools
+# (e.g. `fabric_work_status(..., sync_commons=True)`). Kept separate from `MUTATING_TOOL_EFFECTS`
+# so the MCP tool manifest matches `non_ro` 1-to-1 while still gating every side effect.
+INTERNAL_EFFECT_OPERATIONS: dict[str, tuple[str, str]] = {
+    "commons_work_transition": ("mutate", "commons"),
 }
 
 ALL_EFFECT_ACTIONS = frozenset({"read", "write", "mutate", "execute", "delete", "merge", "publish"})
@@ -221,6 +230,11 @@ class PrincipalRegistry:
                         "PRINCIPAL_UNKNOWN",
                         f"unauthenticated principal {principal_id!r}",
                     )
+                if self.is_revoked(principal_id):
+                    raise ControlError(
+                        "PRINCIPAL_REVOKED",
+                        f"revoked principal {principal_id!r} cannot be activated",
+                    )
             self._active_principal_tls.principal_id = principal_id
         return previous
 
@@ -332,12 +346,20 @@ class PrincipalRegistry:
                     "delegated principal cannot gain network access",
                 )
 
+            if not isinstance(child_client_id, str) or not child_client_id.strip():
+                raise ControlError("PRINCIPAL_INVALID", "child_client_id must be non-empty")
             effective_session = session_id if session_id is not None else parent.session_id
             pid = derive_client_principal_id(
                 parent.principal_id,
                 client_id=child_client_id.strip(),
                 session_id=effective_session,
             )
+            existing_child = self._principals.get(pid)
+            if existing_child is not None and self.is_revoked(pid):
+                raise ControlError(
+                    "PRINCIPAL_REVOKED",
+                    f"delegated principal {pid} has been revoked and cannot be re-issued",
+                )
             child = PrincipalRecord(
                 principal_id=pid,
                 client_id=child_client_id.strip(),
@@ -427,7 +449,8 @@ def _evaluate_native_relation(
     try:
         from mncs_rights_provenance import relations
     except ImportError:
-        return "Proceed" if permitted else "Decline"
+        # Fail closed when canonical Rights & Provenance package is unavailable.
+        return "Decline"
 
     eff = relations.Effect(resource, revision, action)
     verdict = relations.Verdict.PASS if permitted else relations.Verdict.FAIL
@@ -477,16 +500,24 @@ class EffectAdmissionGate:
         with self._lock:
             return [r.as_dict() for r in self._receipts[-64:]]
 
-    def _canonical_project(self, project: Any, path_hint: Any) -> str | None:
+    def _canonical_project(self, project: Any, path_hint: Any, *, allow_nonexistent: bool = False) -> str | None:
         if isinstance(project, str) and project.strip():
-            return project.strip()
+            norm = os.path.normpath(project.strip())
+            if norm not in {".", ".."} and not norm.startswith("../"):
+                return norm.split("/", 1)[0]
         if isinstance(path_hint, str) and path_hint.strip():
             raw = path_hint.strip().lstrip("/")
-            first = raw.split("/", 1)[0]
-            if first and first not in {".", ".."}:
-                cand = self.workspace_root / first
-                if cand.exists():
-                    return first
+            # Resolve .. components lexically against workspace_root so allowed/../protected/x -> protected
+            normalized = Path(os.path.normpath(str(self.workspace_root / raw)))
+            try:
+                rel = normalized.relative_to(self.workspace_root)
+            except ValueError:
+                return None
+            if rel.parts:
+                first = rel.parts[0]
+                if first and first not in {".", ".."}:
+                    if allow_nonexistent or (self.workspace_root / first).exists():
+                        return first
         return None
 
     def admit(
@@ -499,12 +530,13 @@ class EffectAdmissionGate:
         principal_id: str | None = None,
         session_id: str | None = None,
     ) -> EffectAdmissionReceipt:
-        if tool_name not in MUTATING_TOOL_EFFECTS:
+        effect_spec = MUTATING_TOOL_EFFECTS.get(tool_name) or INTERNAL_EFFECT_OPERATIONS.get(tool_name)
+        if effect_spec is None:
             raise ControlError(
                 "EFFECT_ADMISSION_UNKNOWN_TOOL",
                 f"tool {tool_name!r} is not registered in MUTATING_TOOL_EFFECTS",
             )
-        action, domain = MUTATING_TOOL_EFFECTS[tool_name]
+        action, domain = effect_spec
         meta = dict(args_metadata or {})
         kw = dict(call_kwargs or {})
 
@@ -528,20 +560,47 @@ class EffectAdmissionGate:
         )
         if eff_session_id is not None:
             self.registry.verify_session_continuity(eff_principal_id, eff_session_id)
-            if self.environment_rpc is not None and eff_session_id in getattr(
-                self.environment_rpc, "_fenced_sessions", set()
-            ):
-                raise ControlError(
-                    "EFFECT_ADMISSION_DENIED",
-                    f"session {eff_session_id} is fenced after claim recovery",
-                    details={"tool": tool_name, "session_id": eff_session_id},
-                )
+            if self.environment_rpc is not None:
+                rpc_lock = getattr(self.environment_rpc, "_lock", None)
+                if rpc_lock is not None:
+                    with rpc_lock:
+                        is_fenced = eff_session_id in getattr(self.environment_rpc, "_fenced_sessions", set())
+                else:
+                    is_fenced = eff_session_id in getattr(self.environment_rpc, "_fenced_sessions", set())
+                if is_fenced:
+                    raise ControlError(
+                        "EFFECT_ADMISSION_DENIED",
+                        f"session {eff_session_id} is fenced after claim recovery",
+                        details={"tool": tool_name, "session_id": eff_session_id},
+                    )
 
-        # Determine exact target project, scope, and network capability from call arguments.
-        project = self._canonical_project(
-            meta.get("project") or kw.get("project") or meta.get("repository") or kw.get("repository"),
-            meta.get("path") or meta.get("source") or meta.get("destination") or kw.get("path") or (call_args[0] if call_args and isinstance(call_args[0], str) else None),
-        )
+        # Determine exact target project(s), scope, and network capability from ALL path/repo arguments.
+        explicit_proj = meta.get("project") or kw.get("project") or meta.get("repository") or kw.get("repository")
+        candidate_hints = [
+            h for h in (
+                meta.get("path"),
+                meta.get("source"),
+                meta.get("destination"),
+                meta.get("cwd"),
+                kw.get("path"),
+                kw.get("source"),
+                kw.get("destination"),
+                kw.get("cwd"),
+                (call_args[0] if call_args and isinstance(call_args[0], str) else None),
+            )
+            if isinstance(h, str) and h.strip()
+        ]
+        allow_new_proj = tool_name in {"git_clone", "project_create"}
+        target_projects: list[str] = []
+        if isinstance(explicit_proj, str) and explicit_proj.strip():
+            cp = self._canonical_project(explicit_proj, None, allow_nonexistent=allow_new_proj)
+            if cp is not None:
+                target_projects.append(cp)
+        for hint in candidate_hints:
+            cp = self._canonical_project(None, hint, allow_nonexistent=allow_new_proj)
+            if cp is not None and cp not in target_projects:
+                target_projects.append(cp)
+        project = target_projects[0] if target_projects else None
         scope = str(meta.get("scope") or kw.get("scope") or ("project" if project else "workspace"))
         network = bool(meta.get("network") or kw.get("network") or action == "publish")
 
@@ -567,22 +626,23 @@ class EffectAdmissionGate:
                 details={"tool": tool_name, "network": True, "principal_id": eff_principal_id},
             )
 
-        # Project scope confinement & protected project boundary
-        if project is not None:
-            proj_key = project.strip().casefold()
-            if record.allowed_projects is not None and proj_key not in record.allowed_projects:
-                raise ControlError(
-                    "EFFECT_ADMISSION_DENIED",
-                    f"principal {eff_principal_id} is not authorized for project {project!r}",
-                    details={"tool": tool_name, "project": project, "principal_id": eff_principal_id},
-                )
-            with self._lock:
-                if proj_key in self._protected_projects:
+        # Project scope confinement & protected project boundary (check ALL targeted projects!)
+        if target_projects:
+            for tp in target_projects:
+                proj_key = tp.strip().casefold()
+                if record.allowed_projects is not None and proj_key not in record.allowed_projects:
                     raise ControlError(
                         "EFFECT_ADMISSION_DENIED",
-                        f"project {project!r} is protected against {action!r} via {tool_name}",
-                        details={"tool": tool_name, "project": project, "action": action},
+                        f"principal {eff_principal_id} is not authorized for project {tp!r}",
+                        details={"tool": tool_name, "project": tp, "principal_id": eff_principal_id},
                     )
+                with self._lock:
+                    if proj_key in self._protected_projects:
+                        raise ControlError(
+                            "EFFECT_ADMISSION_DENIED",
+                            f"project {tp!r} is protected against {action!r} via {tool_name}",
+                            details={"tool": tool_name, "project": tp, "action": action},
+                        )
         elif record.allowed_projects is not None:
             raise ControlError(
                 "EFFECT_ADMISSION_DENIED",
