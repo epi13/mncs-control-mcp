@@ -84,12 +84,18 @@ def test_zero_unmediated_mutating_tools_and_distinct_principals(tmp_path: Path) 
         }
         ro = {t.name for t in tools} - non_ro
         assert len(tools) == 108
-        assert len(ro) == 64
-        assert len(non_ro) == 44
+        assert len(ro) == 63
+        assert len(non_ro) == 45
         assert non_ro == set(MUTATING_TOOL_EFFECTS), (
             f"unmediated={sorted(non_ro - set(MUTATING_TOOL_EFFECTS))} "
             f"extra={sorted(set(MUTATING_TOOL_EFFECTS) - non_ro)}"
         )
+        assert "journal_context_collect" in non_ro
+        assert "journal_context_collect" in MUTATING_TOOL_EFFECTS
+        tools_by_name = {t.name: t.fn for t in tools}
+        st = tools_by_name["system_status"]()
+        assert st["effect_admission"]["unmediated_mutating_tools"] == 0
+        assert st["effect_admission"]["mediated_mutating_tools"] == 45
 
         # Operator root principal != default client principal != distinct client principals
         registry = server._control_principal_registry
@@ -353,3 +359,111 @@ def test_structured_rpc_v2_and_simultaneous_sessions_and_ro_latency(tmp_path: Pa
         assert elapsed_ms < 250.0, f"workspace_info took {elapsed_ms:.1f}ms"
     finally:
         server._control_close()
+
+
+def test_phase6_hardening_traversal_unrevoke_v2_scope_and_legacy_revocation(tmp_path: Path) -> None:
+    pytest.importorskip("mcp.server.fastmcp")
+    import builtins
+    from types import SimpleNamespace
+    from unittest import mock
+
+    cfg, workspace = _make_isolated_config(tmp_path)
+    server = build_server(cfg)
+    try:
+        registry = server._control_principal_registry
+        gate = server._control_effect_admission
+        rpc = server._control_environment_rpc
+        tools_by_name = {t.name: t.fn for t in server._tool_manager.list_tools()}
+
+        p = registry.issue_client_principal(
+            client_id="p6-hardened",
+            session_id="ses_p6",
+            allowed_projects=["alpha"],
+            allowed_actions=["write", "mutate", "execute"],
+            allow_workspace_scope=False,
+            allow_network=False,
+        )
+        prev = registry.set_active_principal(p.principal_id)
+        try:
+            # Lexical .. path traversal escaping alpha into beta MUST be denied
+            res_trav = tools_by_name["file_write"](path="alpha/../beta/escape.txt", content="no\n")
+            assert res_trav["error"] == "EFFECT_ADMISSION_DENIED"
+            assert not (workspace / "beta" / "escape.txt").exists()
+
+            # file_move destination outside alpha MUST be denied
+            (workspace / "alpha" / "src.txt").write_text("ok\n", encoding="utf-8")
+            res_mv = tools_by_name["file_move"](source="alpha/src.txt", destination="beta/moved.txt")
+            assert res_mv["error"] == "EFFECT_ADMISSION_DENIED"
+            assert not (workspace / "beta" / "moved.txt").exists()
+
+            # fabric_work_status & fabric_work_result default to sync_commons=False (no Commons write!)
+            with mock.patch.object(server._control_integrations.fabric, "work_status", return_value={"state": "completed"}):
+                with mock.patch.object(server._control_integrations.commons, "transition_work") as tr_mock:
+                    tools_by_name["fabric_work_status"](work_id="sha256:abc")
+                    assert tr_mock.call_count == 0
+
+            # Fail-closed ImportError: missing mncs_rights_provenance must Decline, never silently Proceed
+            real_import = builtins.__import__
+
+            def _deny_rp(name, *args, **kwargs):
+                if name.startswith("mncs_rights_provenance"):
+                    raise ImportError("simulated missing rp")
+                return real_import(name, *args, **kwargs)
+
+            with mock.patch("builtins.__import__", side_effect=_deny_rp):
+                with pytest.raises(ControlError) as exc_imp:
+                    gate.admit("file_write", call_kwargs={"path": "alpha/imp.txt"})
+                assert exc_imp.value.code == "EFFECT_ADMISSION_DENIED"
+
+            # Revoked parent cannot delegate or be activated
+            registry.revoke_principal(p.principal_id, reason="p6-test")
+            with pytest.raises(ControlError):
+                registry.delegate_principal(p.principal_id, child_client_id="zombie-child")
+            with pytest.raises(ControlError):
+                registry.set_active_principal(p.principal_id)
+        finally:
+            registry.set_active_principal(prev)
+
+        # Structured RPC v2: continuation confined to grant project scope
+        grant_a = rpc.issue_grant(
+            SimpleNamespace(scope="project", project="alpha", host_root=workspace / "alpha")
+        )
+        tok_a = grant_a.token_file.read_text(encoding="ascii").strip()
+        cross_cont = _rpc_call(
+            rpc.socket_path,
+            {
+                "protocol": STRUCTURED_RPC_PROTOCOL,
+                "grant": tok_a,
+                "request_id": "req_p6_cross_cont",
+                "operation": "continuation",
+                "params": {"repository": "beta"},
+            },
+        )
+        assert cross_cont["ok"] is False
+        assert cross_cont["error"]["code"] == "ENVIRONMENT_AUTHORITY_DENIED"
+
+        # Legacy argv/1 dispatch rejects revoked client principal too
+        info_a = _rpc_call(
+            rpc.socket_path,
+            {
+                "protocol": STRUCTURED_RPC_PROTOCOL,
+                "grant": tok_a,
+                "request_id": "req_p6_info_a",
+                "operation": "principal_info",
+                "params": {},
+            },
+        )
+        registry.revoke_principal(info_a["principal_id"], reason="p6-legacy-revoke")
+        legacy_rev = _rpc_call(
+            rpc.socket_path,
+            {
+                "grant": tok_a,
+                "request_id": "req_p6_legacy_rev",
+                "argv": ["continuation", "alpha"],
+            },
+        )
+        assert legacy_rev["ok"] is False
+        assert legacy_rev["error"]["code"] == "EFFECT_ADMISSION_DENIED"
+    finally:
+        server._control_close()
+

@@ -555,7 +555,7 @@ def build_server(config: ControlConfig | None = None) -> Any:
     def journal_context_status() -> dict[str, object]:
         return invoke("journal_context_status", journal_context.status)  # type: ignore[return-value]
 
-    @server.tool(name="journal_context_collect", description="Collect an immutable, bounded, provenance-rich local MNCS evidence bundle for an explicit journal interval. Evidence is untrusted developmental data; Atlas owns journal semantics.", annotations=ro, structured_output=True)
+    @server.tool(name="journal_context_collect", description="Collect an immutable, bounded, provenance-rich local MNCS evidence bundle for an explicit journal interval. Evidence is untrusted developmental data; Atlas owns journal semantics.", annotations=mutate, structured_output=True)
     def journal_context_collect(start: str, end: str, projects: list[str] | None = None, include_local_git: bool = True, include_uncommitted: bool = True, include_experiments: bool = True, include_commons: bool = True, include_control_activity: bool = True, include_fabric_refs: bool = True, include_forge_refs: bool = True, editor_hints: list[str] | None = None, page_size: int = 50) -> dict[str, object]:
         return invoke(
             "journal_context_collect",
@@ -838,7 +838,15 @@ def build_server(config: ControlConfig | None = None) -> Any:
                 "environment_persistence": environment_rpc.status(),
                 "effect_admission": {
                     "mediated_mutating_tools": len(MUTATING_TOOL_EFFECTS),
-                    "unmediated_mutating_tools": 0,
+                    "unmediated_mutating_tools": sum(
+                        1
+                        for tname, tool_obj in (registered.items() if isinstance(registered, dict) else ())
+                        if (
+                            getattr(tool_obj, "annotations", None) is None
+                            or not bool(getattr(tool_obj.annotations, "readOnlyHint", False))
+                        )
+                        and tname not in MUTATING_TOOL_EFFECTS
+                    ),
                     "operator_principal_id": environment_rpc.principal_id,
                     "default_client_principal_id": principal_registry.default_client_principal.principal_id,
                     "active_principal_id": principal_registry.active_principal_id(),
@@ -1061,19 +1069,31 @@ def build_server(config: ControlConfig | None = None) -> Any:
         return invoke("dispatch_fabric_job", dispatch, audit_metadata={"project": project, "task_type": task_type, "node": node})  # type: ignore[return-value]
 
     @server.tool(name="fabric_work_status", description="Read one detached persistent Fabric workload state.", annotations=ro, structured_output=True)
-    def fabric_work_status(work_id: str) -> dict[str, object]:
+    def fabric_work_status(work_id: str, sync_commons: bool = False) -> dict[str, object]:
         def read() -> dict[str, object]:
             payload = dict(integrations.fabric.work_status(work_id))
-            _sync_commons_work_state(payload, work_id)
+            if sync_commons:
+                effect_admission.admit(
+                    "commons_work_transition",
+                    args_metadata={"work_id": work_id},
+                    call_kwargs={"work_id": work_id},
+                )
+                _sync_commons_work_state(payload, work_id)
             return payload
 
         return invoke("fabric_work_status", read)  # type: ignore[return-value]
 
     @server.tool(name="fabric_work_result", description="Read one detached persistent Fabric workload result.", annotations=ro, structured_output=True)
-    def fabric_work_result(work_id: str) -> dict[str, object]:
+    def fabric_work_result(work_id: str, sync_commons: bool = False) -> dict[str, object]:
         def read() -> dict[str, object]:
             payload = dict(integrations.fabric.work_result(work_id))
-            _sync_commons_work_state(payload, work_id)
+            if sync_commons:
+                effect_admission.admit(
+                    "commons_work_transition",
+                    args_metadata={"work_id": work_id},
+                    call_kwargs={"work_id": work_id},
+                )
+                _sync_commons_work_state(payload, work_id)
             return payload
 
         return invoke("fabric_work_result", read)  # type: ignore[return-value]
@@ -1107,6 +1127,7 @@ def build_server(config: ControlConfig | None = None) -> Any:
     server._control_environment_sessions = environment_sessions
     server._control_principal_registry = principal_registry
     server._control_effect_admission = effect_admission
+    server._control_integrations = integrations
     server._control_close = _shutdown_server
     return server
 

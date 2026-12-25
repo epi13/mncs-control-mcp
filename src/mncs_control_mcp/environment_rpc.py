@@ -5328,6 +5328,11 @@ class EnvironmentRPCServer:
                 session_id = params.get("session_id")
                 if not isinstance(session_id, str) or not session_id:
                     raise ControlError("ENVIRONMENT_RPC_INVALID_REQUEST", "inspect requires session_id")
+                if grant.bound_session_id and session_id != grant.bound_session_id:
+                    raise ControlError(
+                        "ENVIRONMENT_AUTHORITY_DENIED",
+                        "session_id does not match grant bound_session_id",
+                    )
                 self._authorize_session(session_id, grant.principal_id)
                 payload = self.environment_service.inspect(session_id)
             elif operation == "continuation":
@@ -5336,6 +5341,11 @@ class EnvironmentRPCServer:
                 )
                 if not isinstance(repository, str) or not repository:
                     raise ControlError("ENVIRONMENT_RPC_INVALID_REQUEST", "continuation requires repository")
+                if grant.scope == "project" and repository.casefold() != grant.host_root.name.casefold():
+                    raise ControlError(
+                        "ENVIRONMENT_AUTHORITY_DENIED",
+                        f"repository {repository!r} outside project grant scope {grant.host_root.name!r}",
+                    )
                 payload = self.environment_service.campaign_continuation(
                     repository=repository,
                     campaign_id=params.get("campaign_id"),
@@ -5349,7 +5359,15 @@ class EnvironmentRPCServer:
                     raise ControlError("ENVIRONMENT_RPC_INVALID_REQUEST", f"{operation} requires session_id")
                 if not isinstance(capability_id, str) or not capability_id:
                     raise ControlError("ENVIRONMENT_RPC_INVALID_REQUEST", f"{operation} requires capability_id")
+                if grant.bound_session_id and session_id != grant.bound_session_id:
+                    raise ControlError(
+                        "ENVIRONMENT_AUTHORITY_DENIED",
+                        "session_id does not match grant bound_session_id",
+                    )
                 self._authorize_session(session_id, grant.principal_id)
+                raw_target = params.get("effect_target")
+                if raw_target is None and params.get("effect_repository"):
+                    raw_target = {"repository": params["effect_repository"]}
                 pkg = self.environment_service._pkg()
                 sessions_mod = self.environment_service._sessions()
                 store = self.environment_service._store(pkg)
@@ -5358,18 +5376,18 @@ class EnvironmentRPCServer:
                     if operation == "preflight":
                         payload = session.capability_preflight(
                             capability_id,
-                            effect_repository=params.get("effect_repository"),
-                            arguments=params.get("arguments"),
+                            effect_target=raw_target,
                         )
                     else:
                         payload = session.invoke(
                             capability_id,
-                            arguments=params.get("arguments"),
-                            effect_repository=params.get("effect_repository"),
+                            list(params.get("arguments") or []),
+                            effect_target=raw_target,
                             dry_run=True,
                         )
                 finally:
-                    self.environment_service._release_pooled_store(pkg, store)
+                    if hasattr(store, "close"):
+                        store.close()
             elif operation == "check_effect":
                 tool_name = params.get("tool")
                 if not isinstance(tool_name, str) or not tool_name:
@@ -5430,6 +5448,11 @@ class EnvironmentRPCServer:
                     request_id=request_id,
                     peer_uid=peer_uid,
                     peer_pid=peer_pid,
+                )
+            if grant.client_principal_id and self.principal_registry.is_revoked(grant.client_principal_id):
+                raise ControlError(
+                    "EFFECT_ADMISSION_DENIED",
+                    f"client principal {grant.client_principal_id} or its ancestor is revoked",
                 )
             argv = request.get("argv")
             request_session_id = self._request_session(
