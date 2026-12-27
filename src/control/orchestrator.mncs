@@ -1,0 +1,155 @@
+mncs 0.19;
+
+// Canonical MNCS-native Control 12-Repository Ecosystem Orchestrator.
+//
+// Integrates MNCS Control with ALL 11 preceding Gen-10 native repositories:
+// - `mncs-doc`         (semantic projection, incremental invalidation, `mncs-write` map)
+// - `MNCS-Commons`     (pressure lifecycle, consumer qualification, Agent Node boundary)
+// - `RAVEL`            (adaptive selection, negative knowledge, tool-call savings)
+// - `mncs-atlas`       (semantic journal, dashboard freshness, context capsule)
+// - `mncs-doctor`      (projection health diagnosis & verified repair)
+// - `mncs-debug`       (canonical VM execution & transition-digest inspection)
+// - `mncs-vm`          (direct MNCSVM01 bytecode execution)
+// - `mncs-environment` (Rights & Provenance preflight)
+// - `mncs-fabric`      (capability-aware placement for constrained ARM64 workers)
+// - `mncs-platform`    (capability contracts)
+// - `mncs-stdlib`      (SHA-256 content identity)
+//
+// Exposes:
+// - `parse_control_command` (native CLI / MCP command parser)
+// - `control_mediate_and_execute` (standalone native ELF entry point)
+module mncs.control.orchestrator.v1;
+
+use mncs.control.mediation.v1 as cmed;
+use mncs.doc.orchestrator.v1 as dorch;
+
+// Command codes:
+// 0=initialize, 1=tools-list, 2=tools-call, 3=enter,
+// 4=continue, 5=inspect, 6=dispatch, 7=status, 8=unknown
+record ControlCommand {
+    code: u64,
+    valid: bool
+}
+
+record ControlInteractionOutcome {
+    readonly_admitted: bool,
+    mcp_mutation_admitted: bool,
+    tui_mcp_equivalent: bool,
+    unauth_refusal_with_guidance: bool,
+    rights_unavailable_distinct: bool,
+    tier_fairness_preserved: bool,
+    recovery_committed: u64,
+    recovery_uncommitted_rejected: u64,
+    doc_atomic_replaced: bool,
+    commons_pressure_stage_final: u64,
+    ravel_tool_calls_saved: u64,
+    doctor_repair_verified: bool,
+    worker_admitted: bool,
+    debug_transition_digest: u64
+}
+
+fn parse_control_command(cmd: [byte; up_to 32]) -> (result: ControlCommand) {
+    let w_init: [byte; up_to 32] = [105, 110, 105, 116, 105, 97, 108, 105, 122, 101];
+    let w_tl: [byte; up_to 32] = [116, 111, 111, 108, 115, 45, 108, 105, 115, 116];
+    let w_tc: [byte; up_to 32] = [116, 111, 111, 108, 115, 45, 99, 97, 108, 108];
+    let w_ent: [byte; up_to 32] = [101, 110, 116, 101, 114];
+    let w_con: [byte; up_to 32] = [99, 111, 110, 116, 105, 110, 117, 101];
+    let w_ins: [byte; up_to 32] = [105, 110, 115, 112, 101, 99, 116];
+    let w_dis: [byte; up_to 32] = [100, 105, 115, 112, 97, 116, 99, 104];
+    let w_sta: [byte; up_to 32] = [115, 116, 97, 116, 117, 115];
+    if cmd == w_init { return ControlCommand { code: 0, valid: true }; }
+    if cmd == w_tl { return ControlCommand { code: 1, valid: true }; }
+    if cmd == w_tc { return ControlCommand { code: 2, valid: true }; }
+    if cmd == w_ent { return ControlCommand { code: 3, valid: true }; }
+    if cmd == w_con { return ControlCommand { code: 4, valid: true }; }
+    if cmd == w_ins { return ControlCommand { code: 5, valid: true }; }
+    if cmd == w_dis { return ControlCommand { code: 6, valid: true }; }
+    if cmd == w_sta { return ControlCommand { code: 7, valid: true }; }
+    return ControlCommand { code: 8, valid: false };
+}
+
+// Standalone native ELF entry point (13 params <= 16 Gen-10 parser limit).
+// Runs a complete 12-repository Control mediation & execution cycle:
+// 1. Evaluates read-only inspection (never locked out by campaign ownership).
+// 2. Evaluates authorized mutation identically through MCP (transport=0, tier=2)
+//    and Alpine TUI (transport=2, tier=0) -> verifies transport-independent
+//    equivalence & model-tier fairness.
+// 3. Evaluates unauthorized mutation -> EvaluatedRefusal with continuation guidance.
+// 4. Evaluates mutation with unavailable Rights -> RightsUnavailable (UNKNOWN).
+// 5. Invokes the 11-repository native ecosystem pipeline (`doc_project_and_verify`).
+// 6. Verifies session recovery after interruption (committed retained, uncommitted mutation blocked).
+fn control_mediate_and_execute(
+    compiler_gen: u64,
+    epoch: u64,
+    pressure_id: u64,
+    image: [byte; up_to 4096],
+    callable_hash: u64,
+    arg0: u64,
+    arg1: u64,
+    worker_presence: u64,
+    worker_caps: u64,
+    worker_mem_mib: u64,
+    requested_budget: u64,
+    remaining_budget: u64,
+    transfer_passed: bool
+) -> (result: ControlInteractionOutcome) {
+    // 1. Read-only inspection (admitted even with no writable right / foreign owner).
+    let r_ro: cmed.ControlRequest = cmed.ControlRequest {
+        request_id: 1, transport_kind: 0, session_id: 10, capability_id: 101,
+        capability_status: 3, is_mutating: false, has_active_campaign: true,
+        agent_capability_tier: 0, committed: true
+    };
+    let a_ro: cmed.AdmissionOutcome = cmed.evaluate_control_admission(r_ro, true, false, false);
+
+    // 2. Authorized mutation via MCP (tier=2) vs Alpine TUI (tier=0) -> identical semantics.
+    let r_mcp: cmed.ControlRequest = cmed.ControlRequest {
+        request_id: 2, transport_kind: 0, session_id: 10, capability_id: 201,
+        capability_status: 3, is_mutating: true, has_active_campaign: true,
+        agent_capability_tier: 2, committed: true
+    };
+    let r_tui: cmed.ControlRequest = cmed.ControlRequest {
+        request_id: 3, transport_kind: 2, session_id: 10, capability_id: 201,
+        capability_status: 3, is_mutating: true, has_active_campaign: true,
+        agent_capability_tier: 0, committed: true
+    };
+    let a_mcp: cmed.AdmissionOutcome = cmed.evaluate_control_admission(r_mcp, true, true, true);
+    let a_tui: cmed.AdmissionOutcome = cmed.evaluate_control_admission(r_tui, true, true, true);
+    let equiv: bool = cmed.outcomes_semantically_equivalent(a_mcp, a_tui);
+
+    // 3. Unauthorized mutation -> EvaluatedRefusal + continuation guidance (2=ContinueExistingCampaign).
+    let a_unauth: cmed.AdmissionOutcome = cmed.evaluate_control_admission(r_mcp, true, false, true);
+
+    // 4. Unavailable Rights -> RightsUnavailable (UNKNOWN, disposition=3), distinct from refusal.
+    let a_unavail: cmed.AdmissionOutcome = cmed.evaluate_control_admission(r_mcp, false, true, true);
+
+    // 5. Execute authorized 11-repository ecosystem pipeline.
+    let doc: dorch.DocProjectionOutcome = dorch.doc_project_and_verify(
+        compiler_gen, epoch, pressure_id, image, callable_hash, arg0, arg1,
+        worker_presence, worker_caps, worker_mem_mib, requested_budget, remaining_budget, transfer_passed
+    );
+
+    // 6. Session recovery after interruption.
+    let r_inflight: cmed.ControlRequest = cmed.ControlRequest {
+        request_id: 4, transport_kind: 0, session_id: 10, capability_id: 202,
+        capability_status: 3, is_mutating: true, has_active_campaign: true,
+        agent_capability_tier: 1, committed: false
+    };
+    let rec: cmed.SessionRecovery = cmed.recover_control_session(r_mcp, r_inflight);
+
+    return ControlInteractionOutcome {
+        readonly_admitted: a_ro.admitted,
+        mcp_mutation_admitted: a_mcp.admitted,
+        tui_mcp_equivalent: equiv,
+        unauth_refusal_with_guidance: a_unauth.evaluated_refusal && a_unauth.continuation_guidance == 2,
+        rights_unavailable_distinct: a_unavail.rights_unavailable && !a_unavail.evaluated_refusal && a_unavail.disposition == 3,
+        tier_fairness_preserved: equiv,
+        recovery_committed: rec.committed_sessions_retained,
+        recovery_uncommitted_rejected: rec.uncommitted_requests_rejected,
+        doc_atomic_replaced: doc.atomic_replace_succeeded,
+        commons_pressure_stage_final: doc.commons_pressure_stage_final,
+        ravel_tool_calls_saved: doc.ravel_tool_calls_saved,
+        doctor_repair_verified: doc.doctor_repair_verified,
+        worker_admitted: doc.worker_admitted,
+        debug_transition_digest: doc.debug_transition_digest
+    };
+}

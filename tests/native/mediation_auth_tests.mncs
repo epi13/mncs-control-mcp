@@ -1,0 +1,58 @@
+mncs 0.19;
+
+module mncs.control.tests.mediation_auth;
+
+use mncs.test.assertions;
+use mncs.test.suite;
+use mncs.control.mediation.v1 as cmed;
+
+test transport_independence_rights_and_session_recovery() -> (result: TestResult) {
+    let r_decl: cmed.ControlRequest = cmed.ControlRequest {
+        request_id: 1, transport_kind: 0, session_id: 1, capability_id: 10,
+        capability_status: 0, is_mutating: false, has_active_campaign: false,
+        agent_capability_tier: 1, committed: true
+    };
+    let r_ro: cmed.ControlRequest = cmed.ControlRequest {
+        request_id: 2, transport_kind: 1, session_id: 1, capability_id: 11,
+        capability_status: 3, is_mutating: false, has_active_campaign: true,
+        agent_capability_tier: 0, committed: true
+    };
+    let r_mcp: cmed.ControlRequest = cmed.ControlRequest {
+        request_id: 3, transport_kind: 0, session_id: 1, capability_id: 12,
+        capability_status: 3, is_mutating: true, has_active_campaign: true,
+        agent_capability_tier: 2, committed: true
+    };
+    let r_tui: cmed.ControlRequest = cmed.ControlRequest {
+        request_id: 4, transport_kind: 2, session_id: 1, capability_id: 12,
+        capability_status: 3, is_mutating: true, has_active_campaign: true,
+        agent_capability_tier: 0, committed: true
+    };
+    let r_uncomm: cmed.ControlRequest = cmed.ControlRequest {
+        request_id: 5, transport_kind: 0, session_id: 1, capability_id: 13,
+        capability_status: 3, is_mutating: true, has_active_campaign: true,
+        agent_capability_tier: 1, committed: false
+    };
+
+    let a_decl: cmed.AdmissionOutcome = cmed.evaluate_control_admission(r_decl, true, true, true);
+    let a_ro: cmed.AdmissionOutcome = cmed.evaluate_control_admission(r_ro, true, false, false);
+    let a_mcp: cmed.AdmissionOutcome = cmed.evaluate_control_admission(r_mcp, true, true, true);
+    let a_tui: cmed.AdmissionOutcome = cmed.evaluate_control_admission(r_tui, true, true, true);
+    let a_ref: cmed.AdmissionOutcome = cmed.evaluate_control_admission(r_mcp, true, false, true);
+    let a_own: cmed.AdmissionOutcome = cmed.evaluate_control_admission(r_mcp, true, true, false);
+    let a_unk: cmed.AdmissionOutcome = cmed.evaluate_control_admission(r_mcp, false, true, true);
+    let rec: cmed.SessionRecovery = cmed.recover_control_session(r_mcp, r_uncomm);
+
+    let ok1: bool = !a_decl.admitted && a_decl.disposition == 4
+        && a_ro.admitted && a_ro.disposition == 1
+        && a_mcp.admitted && a_tui.admitted
+        && cmed.outcomes_semantically_equivalent(a_mcp, a_tui);
+    let ok2: bool = !a_ref.admitted && a_ref.evaluated_refusal && a_ref.continuation_guidance == 2
+        && !a_own.admitted && a_own.evaluated_refusal && a_own.continuation_guidance == 2
+        && !a_unk.admitted && a_unk.rights_unavailable && !a_unk.evaluated_refusal && a_unk.disposition == 3;
+    let ok3: bool = rec.committed_sessions_retained == 1
+        && rec.uncommitted_requests_rejected == 1
+        && rec.mutating_requests_blocked_on_recovery == 1;
+    let ok: bool = ok1 && ok2 && ok3;
+
+    return from_assertion(equals_bool(true, ok, 99401));
+}

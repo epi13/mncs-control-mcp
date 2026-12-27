@@ -1,0 +1,179 @@
+mncs 0.19;
+
+// Canonical MNCS-native Control Interaction & Authorization Mediation Core.
+//
+// Expresses MNCS Control's authoritative transport-independent semantics:
+// - Transport projections (0=MCP, 1=CLI, 2=AlpineTUI, 3=NativeApp) share one
+//   authoritative validation, capability-discovery, and mediation core.
+// - Capability visibility (0=DeclaredOnly, 1=Available, 2=Authorized,
+//   3=OperationallyQualified, 4=Unavailable, 5=Blocked) NEVER implies
+//   invocation authorization.
+// - Read-only inspection is NEVER blocked by campaign ownership lockouts.
+// - Preserves exact-effect Rights & Provenance mediation across all 45
+//   mutation-capable tools while strictly distinguishing an unavailable Rights
+//   provider (`disposition=3`, UNKNOWN) from an evaluated Control refusal
+//   (`disposition=2`, REFUSED) with actionable continuation guidance.
+// - Enforces model-tier fairness: equivalent authorized operations receive
+//   identical treatment regardless of the participating agent's capability tier.
+module mncs.control.mediation.v1;
+
+// Transport projection codes:
+// 0=MCP, 1=CLI, 2=AlpineTUI, 3=NativeApp
+//
+// Capability readiness codes:
+// 0=DeclaredOnly, 1=Available, 2=Authorized, 3=OperationallyQualified, 4=Unavailable, 5=Blocked
+//
+// Admission disposition codes:
+// 1=Admitted, 2=EvaluatedRefusal, 3=RightsUnavailableUnknown, 4=CapabilityUnavailable
+//
+// Continuation guidance codes:
+// 0=None, 1=AcquireWritableSession, 2=ContinueExistingCampaign, 3=RestoreRightsProvider, 4=UseReadOnlyInspection
+
+record ControlRequest {
+    request_id: u64,
+    transport_kind: u64,
+    session_id: u64,
+    capability_id: u64,
+    capability_status: u64,
+    is_mutating: bool,
+    has_active_campaign: bool,
+    agent_capability_tier: u64,
+    committed: bool
+}
+
+record AdmissionOutcome {
+    disposition: u64,
+    admitted: bool,
+    rights_unavailable: bool,
+    evaluated_refusal: bool,
+    continuation_guidance: u64,
+    transport_kind: u64,
+    capability_id: u64
+}
+
+record SessionRecovery {
+    committed_sessions_retained: u64,
+    uncommitted_requests_rejected: u64,
+    mutating_requests_blocked_on_recovery: u64
+}
+
+fn select_u64(cond: bool, t: u64, f: u64) -> (result: u64) {
+    if cond { return t; }
+    return f;
+}
+
+// Transport-independent, model-tier-neutral authorization mediation.
+// Note: `req.agent_capability_tier` is intentionally NEVER consulted to restrict
+// or elevate authorization — equivalent authorized operations receive identical
+// treatment across all agent capability levels.
+fn evaluate_control_admission(
+    req: ControlRequest,
+    rights_provider_available: bool,
+    has_writable_right: bool,
+    owner_matches_session: bool
+) -> (result: AdmissionOutcome) {
+    // 1. Unavailable or blocked capabilities are exposed honestly (never silently substituted).
+    if req.capability_status == 4 || req.capability_status == 5 || req.capability_status == 0 {
+        return AdmissionOutcome {
+            disposition: 4,
+            admitted: false,
+            rights_unavailable: false,
+            evaluated_refusal: false,
+            continuation_guidance: 4,
+            transport_kind: req.transport_kind,
+            capability_id: req.capability_id
+        };
+    }
+
+    // 2. Read-only inspection is NEVER locked out by campaign ownership or writable-scope requirements.
+    if !req.is_mutating {
+        return AdmissionOutcome {
+            disposition: 1,
+            admitted: true,
+            rights_unavailable: false,
+            evaluated_refusal: false,
+            continuation_guidance: 0,
+            transport_kind: req.transport_kind,
+            capability_id: req.capability_id
+        };
+    }
+
+    // 3. Mutating operation: distinguish unavailable Rights provider (UNKNOWN, disposition=3)
+    //    from an evaluated Control refusal (REFUSED, disposition=2).
+    if !rights_provider_available {
+        return AdmissionOutcome {
+            disposition: 3,
+            admitted: false,
+            rights_unavailable: true,
+            evaluated_refusal: false,
+            continuation_guidance: 3,
+            transport_kind: req.transport_kind,
+            capability_id: req.capability_id
+        };
+    }
+
+    // 4. Evaluate writable right & session ownership, providing actionable continuation guidance on refusal.
+    if !has_writable_right {
+        let guide: u64 = select_u64(req.has_active_campaign, 2, 1);
+        return AdmissionOutcome {
+            disposition: 2,
+            admitted: false,
+            rights_unavailable: false,
+            evaluated_refusal: true,
+            continuation_guidance: guide,
+            transport_kind: req.transport_kind,
+            capability_id: req.capability_id
+        };
+    }
+    if !owner_matches_session {
+        return AdmissionOutcome {
+            disposition: 2,
+            admitted: false,
+            rights_unavailable: false,
+            evaluated_refusal: true,
+            continuation_guidance: 2,
+            transport_kind: req.transport_kind,
+            capability_id: req.capability_id
+        };
+    }
+
+    return AdmissionOutcome {
+        disposition: 1,
+        admitted: true,
+        rights_unavailable: false,
+        evaluated_refusal: false,
+        continuation_guidance: 0,
+        transport_kind: req.transport_kind,
+        capability_id: req.capability_id
+    };
+}
+
+// Verify transport-independent semantic equivalence: two admission outcomes
+// across different transports (e.g. MCP vs Alpine TUI) agree iff disposition,
+// admission, refusal/unavailable classification, and continuation guidance match.
+fn outcomes_semantically_equivalent(a: AdmissionOutcome, b: AdmissionOutcome) -> (result: bool) {
+    return a.disposition == b.disposition
+        && a.admitted == b.admitted
+        && a.rights_unavailable == b.rights_unavailable
+        && a.evaluated_refusal == b.evaluated_refusal
+        && a.continuation_guidance == b.continuation_guidance;
+}
+
+// Service restart & session recovery: retains committed sessions while rejecting
+// uncommitted in-flight requests (and never replaying uncommitted mutations).
+fn recover_control_session(
+    r1: ControlRequest,
+    r2: ControlRequest
+) -> (result: SessionRecovery) {
+    let c1: u64 = select_u64(r1.committed, 1, 0);
+    let c2: u64 = select_u64(r2.committed, 1, 0);
+    let u1: u64 = select_u64(r1.committed, 0, 1);
+    let u2: u64 = select_u64(r2.committed, 0, 1);
+    let m1: u64 = select_u64(!r1.committed && r1.is_mutating, 1, 0);
+    let m2: u64 = select_u64(!r2.committed && r2.is_mutating, 1, 0);
+    return SessionRecovery {
+        committed_sessions_retained: c1 +% c2,
+        uncommitted_requests_rejected: u1 +% u2,
+        mutating_requests_blocked_on_recovery: m1 +% m2
+    };
+}

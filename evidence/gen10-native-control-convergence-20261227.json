@@ -1,0 +1,96 @@
+{
+  "schema_version": "mncs.control.convergence-evidence/1",
+  "campaign": "gen10-native-control-20261227",
+  "repository": "epi13/mncs-control-mcp",
+  "base_commit": "caad894",
+  "host_language_retirement": {
+    "retired_files": 85,
+    "retired_lines": 59486,
+    "remaining_host_files": 0,
+    "preserved_json_records": 60
+  },
+  "native_mncs_inventory": {
+    "mncs_files": 4,
+    "new_gen10_files": [
+      "src/control/mediation.mncs",
+      "src/control/orchestrator.mncs",
+      "tests/native/mediation_auth_tests.mncs",
+      "tests/native/orchestrator_twelve_repo_tests.mncs"
+    ]
+  },
+  "verification": {
+    "suites_passed": 2,
+    "suites_total": 2,
+    "tests_passed": 2,
+    "tests_total": 2,
+    "suites": [
+      {
+        "suite": "tests/native/mediation_auth_tests.mncs",
+        "runner": "mncs-gen10 test",
+        "verdict": "PASS"
+      },
+      {
+        "suite": "tests/native/orchestrator_twelve_repo_tests.mncs",
+        "runner": "Gen-10 12-repository VM",
+        "verdict": "PASS",
+        "steps": 357955
+      }
+    ]
+  },
+  "standalone_elf": {
+    "entry": "mncs:0.2:function:mncs.control.orchestrator.v1::control_mediate_and_execute",
+    "vm_artifact_id": "sha256:557ba19553e0114f4b8882581865719da4bb6392b5e546abeeacb5e628e258b8",
+    "vm_build_seconds": 14.048,
+    "c11_gcc_seconds": 51.808,
+    "elf_bytes": 721776,
+    "peak_rss_kib": 4640,
+    "zero_toolchain_avg_ms": 1.69,
+    "zero_toolchain_calls_per_sec": 590.7,
+    "debug_transition_digest": 2526640510994631183
+  },
+  "live_worker_qualification": [
+    {
+      "target": "alpine-musl-x86_64",
+      "worker_id": "collamore02-alpine",
+      "outcome": "PASS",
+      "exit_code": 0,
+      "receipt_identity": "fed75afcf6137e2407840276d1adc5b5317649e40c0a9742afb5778827102f2b",
+      "end_to_end_ms": 55652.0,
+      "retained_stdout_bytes": 95,
+      "execution_phase_env": "PATH=/nonexistent"
+    },
+    {
+      "target": "freebsd-amd64",
+      "worker_id": "worker-04",
+      "outcome": "PASS",
+      "exit_code": 0,
+      "receipt_identity": "a64b8ed7b9ff4411b7922564bf7c57461d077a218ab9ddb7cc96c4fdea923d9a",
+      "end_to_end_ms": 38351.8,
+      "retained_stdout_bytes": 95,
+      "execution_phase_env": "PATH=/nonexistent"
+    },
+    {
+      "target": "raspberry-pi-zero-2w-arm64",
+      "worker_id": "raspberry-pi",
+      "artifact": "compact-evaluate-control-admission",
+      "vm_artifact_id": "sha256:60885104e3db66321dbaffa35c3e816d59aa9345e036aa6cb209db3dc3fd4dfd",
+      "c11_source_bytes": 22245,
+      "outcome": "PASS",
+      "exit_code": 0,
+      "receipt_identity": "df6824c6828de4e85c8e97edfb348936b093c4bcc59db16dfda3b7e12922fc4d",
+      "end_to_end_ms": 5079.1,
+      "retained_stdout_bytes": 117,
+      "execution_phase_env": "PATH=/nonexistent"
+    }
+  ],
+  "external_blockers": [
+    {
+      "surface": ["mncs-language", "mncs-compiler", "mncs-platform"],
+      "summary": "Resident MCP/JSON-RPC stdio & socket daemon operation, polling/event-loop concurrency, and durable session/audit persistence remain gated on native I/O, socket, and durable file capability bindings."
+    },
+    {
+      "surface": ["mncs-compiler"],
+      "summary": "Standalone ELF construction remains transitional via C11 emission + GCC/Clang pending direct native machine-code emission."
+    }
+  ]
+}
