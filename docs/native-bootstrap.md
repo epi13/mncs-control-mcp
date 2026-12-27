@@ -40,3 +40,15 @@ All remote workers executed the native binary phase under `PATH=/nonexistent` vi
 1. **Resident MCP/JSON-RPC Stdio & Socket Daemon Operation**: Long-running native stdio framing, TCP/TLS/Unix-socket serving, polling/event-loop concurrency, and durable on-disk session/audit persistence remain gated on native I/O, socket, and durable file capability bindings in `mncs-language` / `mncs-compiler` / `mncs-platform`.
 2. **Transitional Standalone ELF Construction**: Standalone native ELF construction remains transitional via C11 emission + GCC/Clang pending direct native machine-code emission in `mncs-compiler`.
 3. **Live Fabric Controller Transport**: Remote dispatch still transits the running Python Fabric controller daemon (`0.2.0a31`).
+
+## Installed Control transport
+
+For an existing Fedora profile with the Control virtual environment, run
+`../mncs-fabric/deploy/native/install-client.sh --control` from this checkout.
+The installer builds the pinned compatibility transport and Fabric client from
+Git history, so both repositories need full history. The systemd unit runs
+the installed launcher under ~/.local/share/mncs-control-mcp. After updating
+the unit, reload the user manager and restart mncs-control-tunnel.service.
+Check fabric_status for dispatch_allowed before submitting work.
+The compatibility transport at dcc84f5 negotiates the native output limit
+and uses whole-second timeouts for bounded Python jobs.
