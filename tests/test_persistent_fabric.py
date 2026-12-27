@@ -255,3 +255,36 @@ def test_current_fabric_contract_has_no_persistent_execution_claim() -> None:
     features = fabric.FabricClient.contract()["features"]
     assert features.get("persistent_service_execution", False) is False
     assert features.get("persistent_service_capability_ingestion", False) is False
+
+
+def test_native_dispatch_negotiates_limits(config, persistent_service, monkeypatch):
+    service, socket = persistent_service
+    artifact = config.workspace_root / "fixture-repo" / "artifact"
+    artifact.mkdir(parents=True, exist_ok=True)
+    (artifact / "task.py").write_text("print(42)\n")
+    settings = replace(config, fabric_mode="service", fabric_socket=socket)
+    adapter = FabricAdapter(settings, WorkspacePolicy(settings))
+    client = adapter._service_client(adapter._module())
+    status = client.controller_status()
+    client.close()
+    status.update(service="native-mncs", max_output_bytes=131072)
+    status["service_features"]["persistent_service_execution"] = True
+
+    class NativeClient:
+        def controller_status(self):
+            return status
+
+        def close(self):
+            pass
+
+        def execute(self, plan, manifest, **kwargs):
+            assert type(plan["timeout_seconds"]) is int
+            assert plan["output_limit_bytes"] == min(settings.max_output_bytes, 131072)
+            return [{"disposition": "EXECUTED"}]
+
+    monkeypatch.setattr(adapter, "_service_client", lambda fabric: NativeClient())
+    result = adapter.dispatch(
+        "python", "fixture-repo",
+        parameters={"artifact_path": "artifact", "script": "task.py", "timeout_seconds": 5},
+    )
+    assert result["results"][0]["disposition"] == "EXECUTED"

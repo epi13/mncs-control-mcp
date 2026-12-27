@@ -1377,6 +1377,15 @@ class FabricAdapter:
             capabilities = ["python"]
         timeout = float(values.get("timeout_seconds", self.config.default_timeout_seconds))
         timeout = min(max(timeout, 0.05), self.config.max_timeout_seconds)
+        output_limit = self.config.max_output_bytes
+        if service_controller and service_controller.get("service") == "native-mncs":
+            ceiling = service_controller.get("max_output_bytes")
+            if type(ceiling) is not int or ceiling <= 0:
+                raise ControlError("FABRIC_INVALID_LIMIT", "invalid native output limit")
+            output_limit = min(output_limit, ceiling)
+            if not timeout.is_integer():
+                raise ControlError("INVALID_INPUT", "native jobs require whole-second timeouts")
+            timeout = int(timeout)
         result_paths = values.get("result_paths", [])
         if not isinstance(result_paths, list) or not all(
             isinstance(item, str) for item in result_paths
@@ -1413,7 +1422,7 @@ class FabricAdapter:
                     "argv": argv,
                     "working_directory": ".",
                     "timeout_seconds": timeout,
-                    "output_limit_bytes": self.config.max_output_bytes,
+                    "output_limit_bytes": output_limit,
                     "environment": {},
                     "required_capabilities": capabilities,
                     "result_paths": result_paths,
