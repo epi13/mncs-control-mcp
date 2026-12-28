@@ -57,7 +57,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: dfcf14bc5da48ac020af2be46e745717da3f3c0a
+          ref: 3391e61ade7398cf29d5123ecdd9a8846224e74b
       - uses: actions/setup-python@v5
         with:
           python-version: "3.13"
@@ -67,6 +67,7 @@ jobs:
           python -m pytest -q \
             tests/test_local_environment_mcp.py::test_stdio_refreshes_help_on_a_connected_session \
             tests/test_local_environment_mcp.py::test_tool_help_rejects_incomplete_or_invalid_replacements \
+            tests/test_environment_sessions.py::test_read_only_campaign_candidates \
             tests/test_local_environment_mcp.py::test_completion_guidance_and_validation \
             tests/test_local_environment_mcp.py::test_entry_timing_allowlist \
             tests/test_local_environment_mcp.py::test_bounded_failure_diagnostic \
