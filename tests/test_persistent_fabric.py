@@ -288,3 +288,12 @@ def test_native_dispatch_negotiates_limits(config, persistent_service, monkeypat
         parameters={"artifact_path": "artifact", "script": "task.py", "timeout_seconds": 5},
     )
     assert result["results"][0]["disposition"] == "EXECUTED"
+    params = {"artifact_path": "artifact", "arguments": ["-q", "task.py"]}
+    result = adapter.dispatch("pytest", "fixture-repo", parameters=params)
+    assert result["plan"]["argv"] == ["@python", "_mncs_pytest.py", "-q", "task.py"]
+    entries = result["bundle"]["manifest"]["entries"]
+    assert {e["path"] for e in entries} == {"task.py", "_mncs_pytest.py"}
+    assert not (artifact / "_mncs_pytest.py").exists()
+    (artifact / "_MNCS_PYTEST.py").write_text("raise AssertionError")
+    with pytest.raises(ControlError, match="reserved"):
+        adapter.dispatch("pytest", "fixture-repo", parameters=params)

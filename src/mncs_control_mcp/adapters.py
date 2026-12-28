@@ -11,6 +11,7 @@ import shlex
 import shutil
 import socket
 import sys
+import tempfile
 import threading
 import time
 from collections.abc import Mapping
@@ -1378,7 +1379,9 @@ class FabricAdapter:
         timeout = float(values.get("timeout_seconds", self.config.default_timeout_seconds))
         timeout = min(max(timeout, 0.05), self.config.max_timeout_seconds)
         output_limit = self.config.max_output_bytes
+        native_pytest = False
         if service_controller and service_controller.get("service") == "native-mncs":
+            native_pytest = task_type == "pytest"
             ceiling = service_controller.get("max_output_bytes")
             if type(ceiling) is not int or ceiling <= 0:
                 raise ControlError("FABRIC_INVALID_LIMIT", "invalid native output limit")
@@ -1392,11 +1395,36 @@ class FabricAdapter:
         ):
             raise ControlError("INVALID_INPUT", "result_paths must be a string array")
         network = bool(values.get("network", False))
+        staging = None
         try:
             artifacts = importlib.import_module("mncs_fabric.artifacts")
             bundles = importlib.import_module("mncs_fabric.bundles")
             models = importlib.import_module("mncs_fabric.models")
             manifest = artifacts.build_manifest(artifact_root)
+            if native_pytest:
+                # Native workers require a manifest-bound script, never a module flag.
+                runner = "_mncs_pytest.py"
+                files = manifest["files"]
+                if any(f["path"].split("/")[0].casefold() == runner for f in files):
+                    raise ControlError("INVALID_INPUT", "reserved native pytest runner path")
+                if (len(files) >= bundles.MAX_FILE_COUNT
+                        or sum(f["size"] for f in files) > bundles.MAX_TOTAL_BYTES
+                        or any(f["size"] > bundles.MAX_FILE_BYTES for f in files)):
+                    raise ControlError("INVALID_INPUT", "pytest bundle exceeds Fabric limits")
+                staging = tempfile.TemporaryDirectory(prefix="fabric-pytest-")
+                staged = Path(staging.name)
+                for entry in files:
+                    target = staged / entry["path"]
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copyfile(artifact_root / entry["path"], target, follow_symlinks=False)
+                artifacts.verify_manifest(staged, manifest)
+                (staged / runner).write_text(
+                    "import pytest, sys\nraise SystemExit(pytest.main(sys.argv[1:]))\n",
+                    encoding="utf-8",
+                )
+                artifact_root = staged
+                manifest = artifacts.build_manifest(artifact_root)
+                argv = ["@python", runner, *arguments]
             idempotency_key = values.get("idempotency_key")
             if detached and (
                 not isinstance(idempotency_key, str)
@@ -1505,6 +1533,9 @@ class FabricAdapter:
             raise
         except Exception as exc:
             raise ControlError("FABRIC_DISPATCH_FAILED", redact_text(str(exc))) from exc
+        finally:
+            if staging is not None:
+                staging.cleanup()
 
     def work_status(self, work_id: str) -> dict[str, object]:
         return self._detached_read("execution_status", work_id)
