@@ -1,8 +1,11 @@
 {
   "schema_version": "mncs.project-intent/1",
-  "purpose": "Protected Fedora development workspace exposed through MCP: filesystem, terminal, Git, project-management, tooling, and MNCS-specific orchestration behind a real Bubblewrap boundary, with deterministic worktree preparation as the canonical capability.",
+  "purpose": "Native admission, continuation, diagnostic bounds and recovery decisions for Control. The installed MCP transport remains separate.",
   "entry": [
-    "python3 -m pytest"
+    "bin/mncs-control-mcp mediation-auth-tests --step-budget 128000000 --format json",
+    "bin/mncs-control-mcp continuation-tests --step-budget 128000000 --format json",
+    "bin/mncs-control-mcp orchestrator-twelve-repo-tests --step-budget 128000000 --format json",
+    "bin/mncs-control-mcp diagnostic-window --args tests/window.json"
   ],
   "milestones": [
     {

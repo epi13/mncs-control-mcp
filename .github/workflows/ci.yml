@@ -1,76 +1,164 @@
-name: CI
-
+name: Native control-mcp
 on:
   push:
+    branches: [main, 'native/phase1-control-mcp-*']
   pull_request:
-
+  workflow_call:
+  workflow_dispatch:
 permissions:
   contents: read
-
 jobs:
-  native-mncs-verification:
-    runs-on: ubuntu-latest
+  verify:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-26.04, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    env:
+      MNCS_NATIVE_APPLICATION_CACHE_DIR: ${{ github.workspace }}/compiler-cache
     steps:
-      - uses: actions/checkout@v4
-
-      - name: Enforce pure MNCS repository boundary (zero maintained host-language source)
-        run: |
-          host_files=$(git ls-files | grep -E '\.(py|rs|c|h|inc|sh|ps1|bat|cmd|js|ts|mjs|go|ini)$|(^|/)(Makefile|pyproject\.toml|Cargo\.toml|Cargo\.lock|uv\.lock)$' || true)
-          if [[ -n "$host_files" ]]; then
-            echo "::error::Unexpected maintained host-language files present:"
-            echo "$host_files"
-            exit 1
-          fi
-          mncs_count=$(git ls-files '*.mncs' | wc -l)
-          if (( mncs_count < 4 )); then
-            echo "::error::Expected at least 4 native .mncs files, found $mncs_count"
-            exit 1
-          fi
-          echo "Verified pure MNCS boundary: 0 host-language files, $mncs_count native .mncs files."
-
-      - name: Verify native MNCS Control modules and preserved JSON contracts
-        run: |
-          python3 - <<'PY'
-          import json
-          from pathlib import Path
-
-          required_mncs = [
-              "src/control/mediation.mncs",
-              "src/control/orchestrator.mncs",
-              "tests/native/mediation_auth_tests.mncs",
-              "tests/native/orchestrator_twelve_repo_tests.mncs",
-          ]
-          for path_str in required_mncs:
-              p = Path(path_str)
-              assert p.is_file(), f"missing native MNCS file: {path_str}"
-              assert p.read_text(encoding="utf-8").lstrip().startswith("mncs "), f"invalid header: {path_str}"
-
-          json_files = [p for p in Path(".").rglob("*.json") if ".git" not in p.parts]
-          assert len(json_files) >= 50, f"expected >= 50 preserved JSON artifacts, found {len(json_files)}"
-          for jf in json_files:
-              json.loads(jf.read_text(encoding="utf-8"))
-          print(f"Verified {len(required_mncs)} native MNCS files and {len(json_files)} preserved JSON artifacts.")
-          PY
-
-  compatibility-control-regressions:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
         with:
-          ref: 3f7479f924b624030d7e9d285e6738e9e5bc2506
-      - uses: actions/setup-python@v5
+          path: mncs-control-mcp
+          persist-credentials: false
+      - uses: actions/checkout@v6
         with:
-          python-version: "3.13"
-      - run: python -m pip install 'pytest>=8.3,<10' 'jsonschema>=4.23,<5' 'mcp>=1.29,<2'
-      - name: Check bounded diagnostics and authenticated checkout recovery
+          repository: epi13/mncs-stdlib
+          ref: f04c01fb8b7729b1fd00b4419b462c411f2c4413
+          path: mncs-stdlib
+          sparse-checkout: library
+          persist-credentials: false
+      - uses: actions/checkout@v6
+        with:
+          repository: epi13/mncs-language
+          ref: f06513c35583ab74258b360ca4a903d9b487f14f
+          path: bootstrap
+          persist-credentials: false
+      - uses: actions/checkout@v6
+        with:
+          repository: epi13/mncs-compiler
+          ref: 9ccfdb1917e0ae05fdb7394cf05e5e25cd3d6bf4
+          path: compiler
+          sparse-checkout: bootstrap/gen10
+          persist-credentials: false
+      - name: Apply Compiler updates including drive-letter library resolution
+        working-directory: bootstrap
+        shell: bash
         run: |
-          python -m pytest -q \
-            tests/test_local_environment_mcp.py::test_stdio_refreshes_help_on_a_connected_session \
-            tests/test_local_environment_mcp.py::test_tool_help_rejects_incomplete_or_invalid_replacements \
-            tests/test_environment_sessions.py::test_read_only_campaign_candidates \
-            tests/test_local_environment_mcp.py::test_tool_help_examples_match_operation_arguments \
-            tests/test_local_environment_mcp.py::test_completion_guidance_and_validation \
-            tests/test_local_environment_mcp.py::test_entry_timing_allowlist \
-            tests/test_local_environment_mcp.py::test_bounded_failure_diagnostic \
-            tests/test_local_environment_mcp.py::test_context_preserves_omission_counts \
-            tests/test_environment_sessions.py::test_campaign_continuation_recovers_one_authenticated_nested_checkout
+          for patch in windows-publication owned-admission paged-observation application-stdin static-proofs native-call-files native-cache-lock inventory-closure test-receipt; do
+            git apply --cached "../compiler/bootstrap/gen10/$patch.patch"
+          done
+          git checkout-index -f -a
+      - uses: actions/checkout@v6
+        with:
+          repository: epi13/mncs-test
+          ref: 201ebfdb0b837125c7ed582daba7f9ea0a3999f6
+          path: mncs-test
+          sparse-checkout: native
+          persist-credentials: false
+      - uses: actions/checkout@v6
+        with:
+          repository: epi13/mncs-doc
+          ref: 7d2b57a63577c07d03366e4fa9794f7578d49cbe
+          path: mncs-doc
+          sparse-checkout: native/mncs/doc
+          persist-credentials: false
+      - uses: actions/checkout@v6
+        with:
+          repository: epi13/mncs-atlas
+          ref: 8c9349031ef6431db855dd76dcb22ea33092d9f8
+          path: mncs-atlas
+          sparse-checkout: src/atlas
+          persist-credentials: false
+      - uses: actions/checkout@v6
+        with:
+          repository: epi13/mncs-doctor
+          ref: 38205942f68171ceddd667ad132da68575fe9211
+          path: mncs-doctor
+          sparse-checkout: src/doctor
+          persist-credentials: false
+      - uses: actions/checkout@v6
+        with:
+          repository: epi13/mncs-debug
+          ref: 2cd0651a283621db6b81b68d8dbaba3f89f88d32
+          path: mncs-debug
+          sparse-checkout: src/debug
+          persist-credentials: false
+      - uses: actions/checkout@v6
+        with:
+          repository: epi13/mncs-environment
+          ref: f5f1e4b05c680c6e34da70de6c16aabce1c709dc
+          path: mncs-environment
+          sparse-checkout: src/environment
+          persist-credentials: false
+      - uses: actions/checkout@v6
+        with:
+          repository: epi13/mncs-vm
+          ref: e7a2a73ca72a528742df7a70731a04d117fb529a
+          path: mncs-vm
+          sparse-checkout: src/vm
+          persist-credentials: false
+      - uses: actions/checkout@v6
+        with:
+          repository: epi13/mncs-fabric
+          ref: e0fd0c2572c6b35126f2f675afcc1ae29a033b7c
+          path: mncs-fabric
+          sparse-checkout: src/fabric
+          persist-credentials: false
+      - uses: actions/checkout@v6
+        with:
+          repository: epi13/mncs-platform
+          ref: 738295b2d1291f66206cc84505b9338db683cf1e
+          path: mncs-platform
+          sparse-checkout: src/platform
+          persist-credentials: false
+      - uses: actions/checkout@v6
+        with:
+          repository: epi13/MNCS-Commons
+          ref: c7653628becaa2a6826226b326b0bd66a631cc24
+          path: MNCS-Commons
+          sparse-checkout: src/commons
+          persist-credentials: false
+      - uses: actions/checkout@v6
+        with:
+          repository: epi13/RAVEL
+          ref: 224e0ca077fef256f5c015ca3db85979901c874c
+          path: RAVEL
+          sparse-checkout: src/ravel
+          persist-credentials: false
+      - name: Build Gen-10
+        working-directory: bootstrap
+        run: cargo build --locked --release -p mncs-cli
+      - name: Verify native control-mcp
+        shell: bash
+        working-directory: mncs-control-mcp
+        run: |
+          cli=../bootstrap/target/release/mncs
+          if [[ "$RUNNER_OS" == Linux ]]; then
+            ln -s mncs ../bootstrap/target/release/mncs-gen10
+            export PATH="$PWD/../bootstrap/target/release:$PATH"
+            runner=()
+          else
+            runner=("$cli" run-launcher)
+          fi
+          test -z "$(git ls-files '*.rs' '*.py' '*.sh')"
+          mkdir -p target/receipts
+          if "${runner[@]}" bin/mncs-control-mcp unknown; then exit 1; fi
+          while read -ra cmd; do
+            echo "${cmd[1]}"
+            "${runner[@]}" "${cmd[@]}" </dev/null > "target/receipts/${cmd[1]}.json"
+          done < <(jq -r '.contracts.tests[].command.argv|@tsv' .mncs/project.json | tr -d '\r')
+          jq -se 'length==3 and ([.[].summary.passed]|add)==6 and all(.[]; .verdict=="PASS" and .execution.fallback==false and .execution.host_subprocesses==0 and .summary.passed==.selection.available_test_count)' target/receipts/*-tests.json
+          jq -e '.status=="returned" and (.call.returned[0].record.fields|map({key:.[0],value:.[1]})|from_entries|.omitted_bytes.integer.value==7967 and .omitted_items.integer.value==3)' target/receipts/diagnostic-window.json
+          if git ls-files | grep -Ei '\.(py|sc|rs|c|h|inc|sh|ps1|bat|cmd|js|ts|mjs|go|ini)$|(^|/)(Makefile|pyproject\.toml|Cargo\.toml|Cargo\.lock|uv\.lock)$'; then exit 1; fi
+          test "$(git ls-files '*.json' | wc -l)" -ge 50
+          git ls-files -z '*.json' | xargs -0 -n1 jq -se 'length==1'
+          test "$(git ls-files '*.mncs' | wc -l)" -ge 7
+          for file in src/control/*.mncs tests/native/*.mncs; do grep -q '^mncs ' "$file"; done
+      - uses: actions/upload-artifact@v7.0.2
+        if: always()
+        with:
+          name: control-mcp-${{ matrix.os }}
+          path: mncs-control-mcp/target/receipts/*.json
+          if-no-files-found: error

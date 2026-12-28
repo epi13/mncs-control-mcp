@@ -8,14 +8,18 @@ StartLimitBurst=10
 
 [Service]
 Type=simple
-EnvironmentFile=-%h/.config/mncs-control-mcp/tunnel.env
+EnvironmentFile=%h/.config/mncs-control-mcp/tunnel.env
 Environment=HOME=%h
 Environment=PATH=%h/.local/bin:%h/Documents/Projects/mncs-control-mcp/.venv/bin:%h/.cargo/bin:/usr/local/bin:/usr/bin:/bin
 Environment=MNCS_CONTROL_REPOSITORY=%h/Documents/Projects/mncs-control-mcp
 Environment=MNCS_CONTROL_TUNNEL_PROFILE=mncs-fedora
 # Store leases require a writable cache even on hits. Share the RPC owner cache.
 Environment=MNCS_STORE_ARTIFACT_CACHE=%h/.local/state/mncs-control-mcp/environment-rpc/native-applications/mncs-store
-ExecStart=%h/.local/share/mncs-control-mcp/run-tunnel.sh
+Environment=MNCS_CONTROL_CONFIG=%h/Documents/Projects/mncs-control-mcp/control.toml
+ExecStartPre=/usr/bin/test -x %h/Documents/Projects/mncs-control-mcp/.venv/bin/mncs-control-mcp
+ExecStartPre=/usr/bin/test -f %h/Documents/Projects/mncs-control-mcp/control.toml
+ExecStartPre=/usr/bin/grep -Pq '^CONTROL_PLANE_API_KEY=(?!replace-me$|<runtime-key>$)[^[:space:]]+$' %h/.config/mncs-control-mcp/tunnel.env
+ExecStart=%h/.local/bin/tunnel-client run --profile ${MNCS_CONTROL_TUNNEL_PROFILE}
 Restart=always
 RestartSec=10s
 TimeoutStopSec=20s

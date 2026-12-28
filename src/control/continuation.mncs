@@ -1,0 +1,80 @@
+mncs 0.19;
+module mncs.control.continuation.v1;
+
+// Classify observed candidates only. Discovery cannot create or repair a checkout.
+record Candidate {
+    repository: [byte; 32],
+    revision: [byte; 32],
+    authenticated: bool,
+    registered: bool,
+    selected: bool
+}
+
+fn continuation_index(candidates: [Candidate; up_to 64],
+    repository: [byte; 32], revision: [byte; 32], omitted: u64) -> (result: u64) {
+    // 64 means unknown or missing, 65 means ambiguous.
+    let absent: [byte; 32] = [0;32];
+    if omitted != 0 || repository == absent || revision == absent { return 64; }
+    iterate i over candidates carrying found: u64 = 64 {
+        let c: Candidate = candidates[i];
+        let matches: bool = c.selected && c.registered && c.authenticated
+            && c.repository == repository && c.revision == revision;
+        next found = select(matches, select(found == 64, i, 65), found);
+    }
+    return found;
+}
+
+record DiagnosticWindow {
+    prefix: u64,
+    suffix: u64,
+    omitted_bytes: u64,
+    omitted_items: u64
+}
+
+// Reserve 16 bytes for the truncation marker. The transport uses byte offsets.
+fn diagnostic_window(size: u64, omitted_items: u64) -> (result: DiagnosticWindow) {
+    if size <= 2048 {
+        return DiagnosticWindow { prefix: size, suffix: 0, omitted_bytes: 0, omitted_items: omitted_items };
+    }
+    return DiagnosticWindow { prefix: 1016, suffix: 1016,
+        omitted_bytes: size -% 2032, omitted_items: omitted_items };
+}
+
+// Values are nonnegative integer microseconds at this boundary.
+fn timing_allowed(key: [byte; up_to 32]) -> (result: bool) {
+    return key == [108, 111, 99, 107, 95, 119, 97, 105, 116]
+        || key == [115, 116, 111, 114, 101, 95, 111, 112, 101, 110]
+        || key == [115, 101, 108, 101, 99, 116, 105, 111, 110, 95, 97, 110, 100, 95, 115, 101, 115, 115, 105, 111, 110]
+        || key == [97, 109, 98, 105, 101, 110, 116, 95, 97, 110, 100, 95, 99, 111, 110, 116, 101, 120, 116]
+        || key == [108, 111, 99, 107, 95, 104, 101, 108, 100, 95, 116, 111, 95, 114, 101, 115, 112, 111, 110, 115, 101]
+        || key == [114, 117, 110, 116, 105, 109, 101, 95, 112, 114, 101, 112, 97, 114, 97, 116, 105, 111, 110];
+}
+
+// Retry uses the pending completion alone. Never combine it with a new outcome.
+fn completion_valid(outcome: [byte; up_to 129], retry_pending: bool, has_summary: bool) -> (result: bool) {
+    if retry_pending { return outcome.len == 0 && !has_summary; }
+    if outcome.len == 0 || outcome.len > 128 { return false; }
+    iterate i over outcome carrying visible: bool = false {
+        if outcome[i] == 0 { return false; }
+        next visible = visible || outcome[i] > 32;
+    }
+    return visible;
+}
+
+// A refresh is accepted only when each required placeholder occurs once.
+// Each request supplies the current bytes, so rejected updates cannot be cached.
+fn valid_help(text: [byte; up_to 4096]) -> (result: bool) {
+    if text.len < 25 || text.len > 4095 { return false; }
+    let operations: [byte; 12] = [64,111,112,101,114,97,116,105,111,110,115,64];
+    let completion: [byte; 12] = [64,99,111,109,112,108,101,116,105,111,110,64];
+    iterate i over text carrying mask: u64 = 0 {
+        if text[i] == 0 || text[i] > 127 { return false; }
+        let end: u64 = i +% 12;
+        let stop: u64 = select(end <= text.len, end, i);
+        let token: [byte; up_to 4096] = text[i..stop];
+        let bit: u64 = select(token == operations, 1, select(token == completion, 2, 0));
+        if (mask & bit) != 0 { return false; }
+        next mask = mask | bit;
+    }
+    return mask == 3 && text[text.len -% 1] == 10;
+}

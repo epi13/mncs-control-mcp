@@ -1,0 +1,303 @@
+#!/usr/bin/env -S mncs-gen10 run-launcher
+{
+  "schema_version": "mncs.launcher/1",
+  "descriptor": "../applications/launcher.json",
+  "step_budget": 2000000,
+  "inspect_arguments": 1,
+  "routes": {
+    "help": {
+      "program": "@self",
+      "skip": 1,
+      "prefix": [
+        "call",
+        {
+          "relative": "../src/control/continuation.mncs"
+        },
+        "--module",
+        "mncs.control.continuation.v1",
+        "--function",
+        "valid_help",
+        "--library",
+        {
+          "relative": "../src"
+        }
+      ]
+    },
+    "completion": {
+      "program": "@self",
+      "skip": 1,
+      "prefix": [
+        "call",
+        {
+          "relative": "../src/control/continuation.mncs"
+        },
+        "--module",
+        "mncs.control.continuation.v1",
+        "--function",
+        "completion_valid",
+        "--library",
+        {
+          "relative": "../src"
+        }
+      ]
+    },
+    "admit": {
+      "program": "@self",
+      "skip": 1,
+      "prefix": [
+        "call",
+        {
+          "relative": "../src/control/mediation.mncs"
+        },
+        "--module",
+        "mncs.control.mediation.v1",
+        "--function",
+        "evaluate_control_admission",
+        "--library",
+        {
+          "relative": "../src"
+        }
+      ]
+    },
+    "recover": {
+      "program": "@self",
+      "skip": 1,
+      "prefix": [
+        "call",
+        {
+          "relative": "../src/control/mediation.mncs"
+        },
+        "--module",
+        "mncs.control.mediation.v1",
+        "--function",
+        "recover_control_session",
+        "--library",
+        {
+          "relative": "../src"
+        }
+      ]
+    },
+    "continue": {
+      "program": "@self",
+      "skip": 1,
+      "prefix": [
+        "call",
+        {
+          "relative": "../src/control/continuation.mncs"
+        },
+        "--module",
+        "mncs.control.continuation.v1",
+        "--function",
+        "continuation_index",
+        "--library",
+        {
+          "relative": "../src"
+        }
+      ]
+    },
+    "diagnostic-window": {
+      "program": "@self",
+      "skip": 1,
+      "prefix": [
+        "call",
+        {
+          "relative": "../src/control/continuation.mncs"
+        },
+        "--module",
+        "mncs.control.continuation.v1",
+        "--function",
+        "diagnostic_window",
+        "--library",
+        {
+          "relative": "../src"
+        }
+      ]
+    },
+    "timing": {
+      "program": "@self",
+      "skip": 1,
+      "prefix": [
+        "call",
+        {
+          "relative": "../src/control/continuation.mncs"
+        },
+        "--module",
+        "mncs.control.continuation.v1",
+        "--function",
+        "timing_allowed",
+        "--library",
+        {
+          "relative": "../src"
+        }
+      ]
+    },
+    "mediate": {
+      "program": "@self",
+      "skip": 1,
+      "prefix": [
+        "call",
+        {
+          "relative": "../src/control/orchestrator.mncs"
+        },
+        "--module",
+        "mncs.control.orchestrator.v1",
+        "--function",
+        "control_mediate_and_execute",
+        "--library",
+        {
+          "relative": "../src"
+        },
+        "--library",
+        {
+          "relative": "../../mncs-doc/native"
+        },
+        "--library",
+        {
+          "relative": "../../mncs-atlas/src"
+        },
+        "--library",
+        {
+          "relative": "../../mncs-doctor/src"
+        },
+        "--library",
+        {
+          "relative": "../../mncs-debug/src"
+        },
+        "--library",
+        {
+          "relative": "../../mncs-environment/src"
+        },
+        "--library",
+        {
+          "relative": "../../mncs-vm/src"
+        },
+        "--library",
+        {
+          "relative": "../../mncs-fabric/src"
+        },
+        "--library",
+        {
+          "relative": "../../mncs-platform/src"
+        },
+        "--library",
+        {
+          "relative": "../../MNCS-Commons/src"
+        },
+        "--library",
+        {
+          "relative": "../../RAVEL/src"
+        },
+        "--library",
+        {
+          "relative": "../../mncs-stdlib/library"
+        }
+      ]
+    },
+    "mediation-auth-tests": {
+      "program": "@self",
+      "skip": 1,
+      "prefix": [
+        "test",
+        {
+          "relative": "../tests/native/mediation_auth_tests.mncs"
+        },
+        "--library",
+        {
+          "relative": "../src"
+        },
+        "--library",
+        {
+          "relative": "../../mncs-stdlib/library"
+        },
+        "--library",
+        {
+          "relative": "../../mncs-test/native"
+        }
+      ]
+    },
+    "continuation-tests": {
+      "program": "@self",
+      "skip": 1,
+      "prefix": [
+        "test",
+        {
+          "relative": "../tests/native/continuation_tests.mncs"
+        },
+        "--library",
+        {
+          "relative": "../src"
+        },
+        "--library",
+        {
+          "relative": "../../mncs-stdlib/library"
+        },
+        "--library",
+        {
+          "relative": "../../mncs-test/native"
+        }
+      ]
+    },
+    "orchestrator-twelve-repo-tests": {
+      "program": "@self",
+      "skip": 1,
+      "prefix": [
+        "test",
+        {
+          "relative": "../tests/native/orchestrator_twelve_repo_tests.mncs"
+        },
+        "--library",
+        {
+          "relative": "../src"
+        },
+        "--library",
+        {
+          "relative": "../../mncs-doc/native"
+        },
+        "--library",
+        {
+          "relative": "../../mncs-atlas/src"
+        },
+        "--library",
+        {
+          "relative": "../../mncs-doctor/src"
+        },
+        "--library",
+        {
+          "relative": "../../mncs-debug/src"
+        },
+        "--library",
+        {
+          "relative": "../../mncs-environment/src"
+        },
+        "--library",
+        {
+          "relative": "../../mncs-vm/src"
+        },
+        "--library",
+        {
+          "relative": "../../mncs-fabric/src"
+        },
+        "--library",
+        {
+          "relative": "../../mncs-platform/src"
+        },
+        "--library",
+        {
+          "relative": "../../MNCS-Commons/src"
+        },
+        "--library",
+        {
+          "relative": "../../RAVEL/src"
+        },
+        "--library",
+        {
+          "relative": "../../mncs-stdlib/library"
+        },
+        "--library",
+        {
+          "relative": "../../mncs-test/native"
+        }
+      ]
+    }
+  }
+}

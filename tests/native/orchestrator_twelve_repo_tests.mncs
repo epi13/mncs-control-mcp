@@ -99,12 +99,13 @@ test control_cli_and_twelve_repo_interaction_cycle() -> (result: TestResult) {
         && out.unauth_refusal_with_guidance
         && out.rights_unavailable_distinct
         && out.tier_fairness_preserved;
+    // No post-repair observation is supplied. Doctor must keep the pressure open.
     let ok3: bool = out.recovery_committed == 1
         && out.recovery_uncommitted_rejected == 1
-        && out.doc_atomic_replaced
-        && out.commons_pressure_stage_final == 6
-        && out.ravel_tool_calls_saved == 4
-        && out.doctor_repair_verified
+        && !out.doc_atomic_replaced
+        && out.commons_pressure_stage_final == 5
+        && out.ravel_tool_calls_saved == 3
+        && !out.doctor_repair_verified
         && out.worker_admitted
         && out.debug_transition_digest == 2526640510994631183;
     let ok: bool = ok1 && ok2 && ok3;

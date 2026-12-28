@@ -1,0 +1,44 @@
+mncs 0.19;
+module mncs.control.tests.continuation;
+use mncs.control.continuation.v1 as c;
+use mncs.test.assertions;
+use mncs.test.suite;
+
+test unique_authenticated_checkout_only() -> (result: TestResult) {
+    let good: c.Candidate = c.Candidate { repository: [1;32], revision: [2;32],
+        authenticated: true, registered: true, selected: true };
+    let untrusted: c.Candidate = c.Candidate { ..good, authenticated: false };
+    let other: c.Candidate = c.Candidate { ..good, revision: [3;32] };
+    return from_assertion(equals_bool(true,
+        c.continuation_index([other, untrusted, good], [1;32], [2;32], 0) == 2
+        && c.continuation_index([untrusted], [1;32], [2;32], 0) == 64
+        && c.continuation_index([good, good], [1;32], [2;32], 0) == 65
+        && c.continuation_index([good], [1;32], [2;32], 1) == 64, 99403));
+}
+
+test preserve_omissions_and_bound_diagnostics() -> (result: TestResult) {
+    let exact: c.DiagnosticWindow = c.diagnostic_window(2048, 0);
+    let long: c.DiagnosticWindow = c.diagnostic_window(9999, 3);
+    return from_assertion(equals_bool(true,
+        exact.prefix == 2048 && exact.omitted_bytes == 0
+        && long.prefix == 1016 && long.suffix == 1016
+        && long.omitted_bytes == 7967 && long.omitted_items == 3
+        && c.timing_allowed([115,116,111,114,101,95,111,112,101,110])
+        && !c.timing_allowed([112,114,105,118,97,116,101]), 99404));
+}
+
+test completion_bounds_and_retry_exclusion() -> (result: TestResult) {
+    return from_assertion(equals_bool(true,
+        c.completion_valid([120],false,true) && c.completion_valid([120;128],false,false)
+        && !c.completion_valid([120;129],false,false) && !c.completion_valid([32],false,false)
+        && !c.completion_valid([120,0,121],false,false) && !c.completion_valid([120],true,false)
+        && c.completion_valid([],true,false) && !c.completion_valid([],true,true),99405));
+}
+
+test help_refresh_checks_each_snapshot() -> (result: TestResult) {
+    let valid: [byte; 26] = [64,111,112,101,114,97,116,105,111,110,115,64,32,64,99,111,109,112,108,101,116,105,111,110,64,10];
+    return from_assertion(equals_bool(true,
+        c.valid_help(valid) && !c.valid_help(valid[0..25])
+        && !c.valid_help(replace(valid,12,0)) && !c.valid_help(replace(valid,12,255))
+        && !c.valid_help(replace(valid,2,120)) && c.valid_help(valid),99406));
+}

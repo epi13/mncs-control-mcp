@@ -1,23 +1,174 @@
 {
   "capabilities": [
     {
-      "contract": "workspace.worktree.prepare",
+      "contract": "control-help",
       "fingerprint_sources": [
-        "src/mncs_control_mcp/",
-        "family-semantic-contracts-v1.json"
+        "src/control/continuation.mncs",
+        "bin/mncs-control-mcp",
+        "applications/"
       ],
-      "kind": "mcp-server-capability",
+      "invocation": {
+        "fixed_argv": [
+          "help"
+        ],
+        "kind": "executable",
+        "path": "bin/mncs-control-mcp"
+      },
+      "kind": "native-policy",
+      "stability": "experimental",
+      "version": "1"
+    },
+    {
+      "contract": "control-completion",
+      "fingerprint_sources": [
+        "src/control/continuation.mncs",
+        "bin/mncs-control-mcp",
+        "applications/"
+      ],
+      "invocation": {
+        "fixed_argv": [
+          "completion"
+        ],
+        "kind": "executable",
+        "path": "bin/mncs-control-mcp"
+      },
+      "kind": "native-policy",
+      "stability": "experimental",
+      "version": "1"
+    },
+    {
+      "contract": "control-admit",
+      "fingerprint_sources": [
+        "src/control/mediation.mncs",
+        "bin/mncs-control-mcp",
+        "applications/"
+      ],
+      "invocation": {
+        "fixed_argv": [
+          "admit"
+        ],
+        "kind": "executable",
+        "path": "bin/mncs-control-mcp"
+      },
+      "kind": "native-policy",
+      "stability": "experimental",
+      "version": "1"
+    },
+    {
+      "contract": "control-recover",
+      "fingerprint_sources": [
+        "src/control/mediation.mncs",
+        "bin/mncs-control-mcp",
+        "applications/"
+      ],
+      "invocation": {
+        "fixed_argv": [
+          "recover"
+        ],
+        "kind": "executable",
+        "path": "bin/mncs-control-mcp"
+      },
+      "kind": "native-policy",
+      "stability": "experimental",
+      "version": "1"
+    },
+    {
+      "contract": "control-continue",
+      "fingerprint_sources": [
+        "src/control/continuation.mncs",
+        "bin/mncs-control-mcp",
+        "applications/"
+      ],
+      "invocation": {
+        "fixed_argv": [
+          "continue"
+        ],
+        "kind": "executable",
+        "path": "bin/mncs-control-mcp"
+      },
+      "kind": "native-policy",
+      "stability": "experimental",
+      "version": "1"
+    },
+    {
+      "contract": "control-diagnostic-window",
+      "fingerprint_sources": [
+        "src/control/continuation.mncs",
+        "bin/mncs-control-mcp",
+        "applications/"
+      ],
+      "invocation": {
+        "fixed_argv": [
+          "diagnostic-window"
+        ],
+        "kind": "executable",
+        "path": "bin/mncs-control-mcp"
+      },
+      "kind": "native-policy",
+      "stability": "experimental",
+      "version": "1"
+    },
+    {
+      "contract": "control-timing",
+      "fingerprint_sources": [
+        "src/control/continuation.mncs",
+        "bin/mncs-control-mcp",
+        "applications/"
+      ],
+      "invocation": {
+        "fixed_argv": [
+          "timing"
+        ],
+        "kind": "executable",
+        "path": "bin/mncs-control-mcp"
+      },
+      "kind": "native-policy",
+      "stability": "experimental",
+      "version": "1"
+    },
+    {
+      "contract": "control-mediate",
+      "fingerprint_sources": [
+        "src/control/orchestrator.mncs",
+        "bin/mncs-control-mcp",
+        "applications/"
+      ],
+      "invocation": {
+        "fixed_argv": [
+          "mediate"
+        ],
+        "kind": "executable",
+        "path": "bin/mncs-control-mcp"
+      },
+      "kind": "native-policy",
       "stability": "experimental",
       "version": "1"
     }
   ],
-  "dependencies": [],
-  "entry": [
-    "python3 -m pytest"
+  "dependencies": [
+    {
+      "contract": "mncs.repository-manifest-format",
+      "envelope": {
+        "op": "exact",
+        "version": "0alpha1"
+      },
+      "evidence_refs": [
+        ".github/workflows/ci.yml",
+        ".mncs/project.json"
+      ],
+      "notes": "Control validates its own registered project manifest against the Standard-owned schema.",
+      "required": true
+    }
   ],
-  "purpose": "Protected Fedora development workspace exposed through MCP: filesystem, terminal, Git, project-management, tooling, and MNCS-specific orchestration behind a real Bubblewrap boundary, with deterministic worktree preparation as the canonical capability.",
+  "entry": [
+    "bin/mncs-control-mcp mediation-auth-tests --step-budget 128000000 --format json",
+    "bin/mncs-control-mcp continuation-tests --step-budget 128000000 --format json",
+    "bin/mncs-control-mcp orchestrator-twelve-repo-tests --step-budget 128000000 --format json",
+    "bin/mncs-control-mcp diagnostic-window --args tests/window.json"
+  ],
+  "purpose": "Native admission, continuation, diagnostic bounds and recovery decisions for Control. The installed MCP transport remains separate.",
   "repository": "mncs-control-mcp",
   "schema_version": "mncs.project-view/1",
-  "source_identity": "sha256:7f70024004426be4f621705a4d7ab77404dea0f91c4296061c23d8a67c50c1fe",
+  "source_identity": "sha256:78318000c4cddd30b732ca3790ba6655678159e0e3b0319d30571fd6dd282eab",
   "structure": {}
 }

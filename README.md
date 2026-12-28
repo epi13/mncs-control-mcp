@@ -3,16 +3,34 @@
 <!-- MNCS:generated:begin -->
 ## Project entry
 
-Protected Fedora development workspace exposed through MCP: filesystem, terminal, Git, project-management, tooling, and MNCS-specific orchestration behind a real Bubblewrap boundary, with deterministic worktree preparation as the canonical capability.
+Native admission, continuation, diagnostic bounds and recovery decisions for Control. The installed MCP transport remains separate.
 
 ```bash
-python3 -m pytest
+bin/mncs-control-mcp mediation-auth-tests --step-budget 128000000 --format json
+```
+
+```bash
+bin/mncs-control-mcp continuation-tests --step-budget 128000000 --format json
+```
+
+```bash
+bin/mncs-control-mcp orchestrator-twelve-repo-tests --step-budget 128000000 --format json
+```
+
+```bash
+bin/mncs-control-mcp diagnostic-window --args tests/window.json
 ```
 
 Declared capabilities (declarations do not establish execution health):
 
-- `workspace.worktree.prepare/1` — mcp-server-capability (experimental)
-- `environment.campaign-continuation/1` — mcp-server-capability (experimental)
+- `control-admit/1` — native-policy (experimental)
+- `control-completion/1` — native-policy (experimental)
+- `control-continue/1` — native-policy (experimental)
+- `control-diagnostic-window/1` — native-policy (experimental)
+- `control-help/1` — native-policy (experimental)
+- `control-mediate/1` — native-policy (experimental)
+- `control-recover/1` — native-policy (experimental)
+- `control-timing/1` — native-policy (experimental)
 
 Semantic sources and ownership: `.mncs/projections.json`.
 <!-- MNCS:generated:end -->
@@ -88,27 +106,11 @@ restored unavailable capture and legacy unknown records. See
 not imply output persistence, and a successful exit does not establish useful or
 independently verified work.
 
-## Installation
+## Native checks and installed transport
 
-Fedora needs Bubblewrap and normal developer tools installed by the operator. No tool exposes `sudo` or `dnf`.
+Run `bin/mncs-control-mcp continuation-tests --step-budget 128000000 --format json` with Gen-10, Test and Stdlib. The workflow pins the additional sibling libraries for orchestration.
 
-```bash
-cd ~/Documents/Projects/mncs-control-mcp
-./scripts/install-user-service.sh --no-start
-./scripts/doctor.sh
-```
-
-The installer creates or updates `.venv`, installs the editable package, preserves an existing `control.toml`, creates private state/config directories, installs the tunnel unit plus the `mncs-control-update.path` watcher under `~/.config/systemd/user/`, and enables them. It watches Control and Environment source refs plus the configured owner scope grants file. It is safe to rerun after `git pull` or a grant update. Changes automatically recycle the tunnel so the long-lived MCP child uses current code and authority without a manual connector refresh.
-
-For a normal operator setup, install the official `tunnel-client`, put `CONTROL_PLANE_API_KEY` in `~/.config/mncs-control-mcp/tunnel.env` with mode 0600, create a real tunnel in Platform settings, and bind the tunnel to its OpenAI organization context. The installer persists the organization ID without printing it:
-
-```bash
-./scripts/install-user-service.sh --tunnel-id tunnel_... --organization-id org-...
-```
-
-`CONTROL_PLANE_ORGANIZATION_ID` may also be supplied through the environment. Control treats the organization context as a required deployment check because a runtime key that has no active organization can otherwise reach the tunnel daemon while control-plane calls fail with `tunnel_active_organization_required`.
-
-The server uses stdio and does not open a listener. `MNCS_CONTROL_WORKSPACE_ROOT` overrides configuration; the older `MNCS_PROJECTS_ROOT` remains supported at lower precedence. See [docs/CHATGPT-SETUP.md](docs/CHATGPT-SETUP.md) for persistent service, SSH-agent, reboot, and browser setup.
+The native commands evaluate supplied records. They do not provide a live MCP server. The operational guidance below describes the separately provisioned compatibility service. The user unit requires the installed server in .venv, control.toml, a configured tunnel-client profile and a private tunnel.env with one real runtime key. Set SSH_AUTH_SOCK in the user manager for SSH operations. Installing the template does not provision those dependencies.
 
 Service operation:
 
@@ -116,7 +118,7 @@ Service operation:
 systemctl --user status mncs-control-tunnel.service
 systemctl --user status mncs-control-update.path
 journalctl --user -u mncs-control-tunnel.service -f
-./scripts/service.sh restart
+systemctl --user restart mncs-control-tunnel.service
 ```
 
 ### Connector manifest diagnostics
@@ -364,7 +366,7 @@ GitHub or agent identities without weakening the service sandbox.
 Before a large task, agents should call `developer_readiness` or run:
 
 ```bash
-./scripts/doctor.sh --json
+systemctl --user status mncs-control-tunnel.service
 ```
 
 ## MCP tools

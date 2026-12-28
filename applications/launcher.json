@@ -1,0 +1,11 @@
+{
+  "schema_version": "mncs.native-application/1",
+  "application_identity": "mncs.control_mcp.launcher",
+  "source": "launcher.mncs",
+  "module": "control_mcp.launcher",
+  "entry_function": "main",
+  "profile": "0.19",
+  "libraries": ["../../mncs-stdlib/library"],
+  "environment_keys": [],
+  "required_capabilities": []
+}
