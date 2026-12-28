@@ -89,7 +89,7 @@ class GitService:
         )
 
     def _refresh_remote_source(
-        self, repository: str, repository_root: Path, source_ref: str
+        self, repository: str, repository_root: Path, source_ref: str, *, required: bool = False,
     ) -> None:
         """Refresh a remote-tracking source before treating it as authoritative.
 
@@ -109,6 +109,8 @@ class GitService:
             raise ControlError("INVALID_GIT_REF", "source_ref is not a remote-tracking branch")
         configured = self._host_git(repository_root, ["remote", "get-url", remote])
         if configured.returncode != 0:
+            if required:
+                raise ControlError("WORKTREE_SOURCE_UNAVAILABLE", "verification requires origin")
             # Local refs remain useful for isolated provider tests and repos
             # that deliberately have no remote. Real campaign repositories
             # with an origin are refreshed below, and fetch failures fail closed.
@@ -119,7 +121,7 @@ class GitService:
             "fetch",
             "--no-tags",
             remote,
-            f"+{branch}:{destination}",
+            f"+refs/heads/{branch}:{destination}" if required else f"+{branch}:{destination}",
         ]
         if self.sandbox is None:
             fetched = self._host_git(repository_root, arguments)
@@ -135,6 +137,13 @@ class GitService:
                     "WORKTREE_SOURCE_UNAVAILABLE",
                     fetched.stderr.strip() or f"cannot refresh authoritative source {source_ref}",
                 )
+
+    def refresh_verification_main(self, repository: str, root: Path) -> None:
+        try:
+            self._refresh_remote_source(repository, root, "origin/main", required=True)
+        except (ControlError, OSError, subprocess.TimeoutExpired):
+            # Remote diagnostics can include userinfo and transport details.
+            raise ControlError("WORKTREE_SOURCE_UNAVAILABLE", "cannot refresh published origin/main") from None
 
     @staticmethod
     def _worktree_slug(value: str) -> str:
@@ -182,6 +191,7 @@ class GitService:
         name: str,
         branch: str,
         source_ref: str = "origin/main",
+        expected_main: str | None = None,
     ) -> dict[str, object]:
         """Select a clean exact-revision worktree or create it safely.
 
@@ -194,7 +204,25 @@ class GitService:
         branch = self._branch(branch, "branch")
         source_ref = self._ref(source_ref, "source_ref")
         repo_root, _, _ = self._repository(repository)
-        self._refresh_remote_source(repository, repo_root, source_ref)
+        if expected_main is not None:
+            if source_ref != "origin/main" or not re.fullmatch(r"(?:[0-9a-f]{40}|[0-9a-f]{64})", expected_main):
+                raise ControlError("WORKTREE_SOURCE_UNAVAILABLE", "verification needs published main")
+            # Native launchers resolve dependencies relative to their sibling
+            # repositories. Do not place these checkouts under .worktrees/.
+            target = repo_root.parent / slug
+            if (repo_root.parent != self.policy.root.resolve()
+                    or not re.fullmatch(r"verify-[0-9a-f]{24}", slug)
+                    or branch != "verification/" + slug[7:]
+                    or target.is_symlink() or target.exists()
+                    or self._host_git(repo_root, [
+                        "show-ref", "--verify", "--quiet", f"refs/heads/{branch}",
+                    ]).returncode != 1):
+                raise ControlError("WORKTREE_CONFLICT", "verification needs a new sibling and branch")
+        if expected_main is not None:
+            self.refresh_verification_main(repository, repo_root)
+            source_ref = "refs/remotes/origin/main"
+        else:
+            self._refresh_remote_source(repository, repo_root, source_ref)
         authoritative = self._host_git(
             repo_root, ["rev-parse", "--verify", f"{source_ref}^{{commit}}"]
         )
@@ -204,13 +232,26 @@ class GitService:
                 f"cannot resolve authoritative source {source_ref}",
             )
         source_head = authoritative.stdout.strip()
-        target = (repo_root / ".worktrees" / slug).resolve()
-        try:
-            target.relative_to(repo_root.resolve())
-        except ValueError as exc:
-            raise ControlError("PATH_ESCAPE", "worktree escapes the repository") from exc
+        if expected_main is not None:
+            status = self._host_git(repo_root, [
+                "status", "--porcelain=v1", "--untracked-files=all",
+            ])
+            if (source_head != expected_main or status.returncode or status.stdout.strip()
+                    or self._host_git(repo_root, ["symbolic-ref", "-q", "HEAD"]).stdout.strip()
+                    != "refs/heads/main"
+                    or self._host_git(repo_root, ["rev-parse", "--verify", "HEAD"]).stdout.strip()
+                    != expected_main):
+                raise ControlError("WORKTREE_CONFLICT", "selected clean main must match published origin/main")
+        else:
+            target = (repo_root / ".worktrees" / slug).resolve()
+            try:
+                target.relative_to(repo_root.resolve())
+            except ValueError as exc:
+                raise ControlError("PATH_ESCAPE", "worktree escapes the repository") from exc
 
         if target.exists() or target.is_symlink():
+            if expected_main is not None:
+                raise ControlError("WORKTREE_CONFLICT", "verification never adopts an existing path")
             if target.is_symlink():
                 raise ControlError("WORKTREE_CONFLICT", "managed worktree path is a symbolic link")
             listed = self.worktree_list(repository)["worktrees"]
@@ -265,7 +306,14 @@ class GitService:
                 if current is None:
                     raise ControlError("GIT_FAILED", "advanced worktree was not registered")
         else:
-            self.worktree_add(repository, branch, slug, source_head)
+            if expected_main is None:
+                self.worktree_add(repository, branch, slug, source_head)
+            else:
+                created = self._host_git(repo_root, [
+                    "worktree", "add", "-b", branch, str(target), source_head,
+                ])
+                if created.returncode:
+                    raise ControlError("GIT_FAILED", created.stderr.strip() or "worktree add failed")
             listed = self.worktree_list(repository)["worktrees"]
             current = next(
                 (item for item in listed if Path(str(item["path"])).resolve() == target),

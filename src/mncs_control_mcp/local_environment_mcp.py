@@ -29,12 +29,12 @@ OPERATIONS = frozenset({
     "resume", "reconcile", "verify", "invoke", "checkpoint", "handoff", "complete", "claims",
     "claim_recover",
     "campaign_state", "environmental_capability", "projections", "session_updates", "artifact_read", "retire",
-    "store_generation", "scope_grant",
+    "store_generation", "scope_grant", "prepare_checkout",
 })
 SESSION_OPERATIONS = frozenset({
     "inspect", "context", "health", "capabilities", "resume", "reconcile", "verify", "invoke",
     "checkpoint", "handoff", "complete", "claims", "claim_recover", "campaign_state",
-    "environmental_capability", "projections", "session_updates", "artifact_read", "retire", "store_generation", "scope_grant",
+    "environmental_capability", "projections", "session_updates", "artifact_read", "retire", "store_generation", "scope_grant", "prepare_checkout",
 })
 SESSION_SELECTOR_FIELDS = frozenset({"campaign_id", "task_identity", "session_id"})
 _RECOVERABLE_GRANT_MESSAGES = frozenset({
@@ -218,6 +218,7 @@ def _build_argv(
         "capabilities": {"session_id", "preflight", "effect_repository", "capability", "summary", "limit", "offset"},
         "resume": {"session_id"}, "reconcile": {"session_id"},
         "verify": {"session_id", "capability"},
+        "prepare_checkout": {"session_id", "capability"},
         "invoke": {
             "session_id", "capability", "request_file", "input_artifact", "call",
             "worktree",
@@ -346,7 +347,7 @@ def _build_argv(
         # Revalidate on every explicit resume so a fresh agent sees current
         # checkout/toolchain readiness through this stable gateway.
         return ["resume", session_id, "--revalidate", "--context"], True
-    if operation == "verify":
+    if operation in {"verify", "prepare_checkout"}:
         capability = _string(values.get("capability"), "capability", max_length=256)
         prefixes = (
             f"{identity}:verification-executor/",
@@ -361,6 +362,10 @@ def _build_argv(
         # Control intentionally authorizes project verification only through
         # this exact fixed-argument CLI form; the Environment descriptor owns
         # the provider command and the selected session owns its authority.
+        if operation == "prepare_checkout":
+            if values.get("session_id") != session_id:
+                raise ValueError("prepare_checkout needs an explicit session_id and bound capability")
+            return ["prepare-checkout", session_id, capability], True
         return ["invoke", session_id, capability], True
     if operation == "invoke":
         capability = _string(values.get("capability"), "capability", max_length=256)
@@ -1348,6 +1353,11 @@ class LocalEnvironmentMCP:
         try:
             if cwd:
                 cwd = _relative_path(cwd, "cwd")
+            if operation == "prepare_checkout":
+                params = _fields(arguments, {"session_id", "campaign_id", "capability"})
+                if (not isinstance(params.get("session_id"), str)
+                        or not SESSION_RE.fullmatch(params["session_id"]) or cwd):
+                    raise ValueError("prepare_checkout requires an explicit session_id at the project root")
             if operation == "complete":
                 # Invalid completions need no grant or Store-backed continuation.
                 _completion_options(_fields(arguments, {
@@ -1398,6 +1408,8 @@ class LocalEnvironmentMCP:
                     key: value for key, value in values.items()
                     if key not in SESSION_SELECTOR_FIELDS
                 }
+                if operation == "prepare_checkout":
+                    operation_values["session_id"] = values["session_id"]
                 if operation == "scope_grant" and "campaign_id" in values:
                     operation_values["campaign_id"] = values["campaign_id"]
             else:

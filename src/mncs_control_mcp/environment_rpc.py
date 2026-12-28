@@ -48,7 +48,7 @@ ALLOWED_COMMANDS = frozenset({
     "enter", "inspect", "context", "resume", "reconcile", "health", "capabilities", "checkpoint", "handoff", "accept", "claims",
     "complete", "store", "invoke", "artifact-read", "campaign-state",
     "projections", "updates", "retire", "continuation", "campaign-bind", "scope-grant",
-    "claim-recover",
+    "claim-recover", "prepare-checkout",
 })
 MAX_CAMPAIGN_EVIDENCE_PAGE = 128
 MAX_ENVIRONMENTAL_PROJECTION_HISTORY_PAGES = 4
@@ -96,7 +96,7 @@ def _requires_selected_session_for_mutation(command: str, argv: list[Any]) -> bo
         return False
     if command in {
         "resume", "reconcile", "checkpoint", "handoff", "complete", "scope-grant", "invoke",
-        "claim-recover",
+        "claim-recover", "prepare-checkout",
     }:
         return True
     if command == "claims":
@@ -253,10 +253,12 @@ class EnvironmentRPCServer:
     def __init__(
         self, config: Any, environment_service: Any, policy: Any,
         process_manager: Any | None = None, audit_log: Any | None = None,
-        *, owns_environment_service: bool = False,
+        *, owns_environment_service: bool = False, git_service: Any | None = None,
     ) -> None:
         self.config = config
         self.environment_service = environment_service
+        self.git_service = git_service
+        self._pending_verifications: OrderedDict[str, dict[str, Any]] = OrderedDict()
         self._owns_environment_service = bool(owns_environment_service)
         self.policy = policy
         self.process_manager = process_manager
@@ -803,7 +805,7 @@ class EnvironmentRPCServer:
         if command not in {
             "inspect", "context", "resume", "reconcile", "health", "capabilities", "continuation",
             "checkpoint", "handoff", "accept", "claims", "claim-recover",
-            "invoke", "retire", "store", "scope-grant", "complete",
+            "invoke", "retire", "store", "scope-grant", "prepare-checkout", "complete",
             "campaign-bind", "campaign-state", "projections", "updates", "artifact-read",
         }:
             return None
@@ -3535,6 +3537,147 @@ class EnvironmentRPCServer:
             "owner_consumer_id": str(approved["owner_consumer_id"]),
         }
 
+    def _prepare_verification_checkout(
+        self, argv: list[str], cwd: Path, record: _GrantRecord,
+    ) -> tuple[list[str], dict[str, Any]]:
+        """Prepare one isolated checkout for the selected project's bound verification."""
+        if (len(argv) != 3 or not re.fullmatch(r"ses_[A-Za-z0-9_-]{1,120}", argv[1])
+                or record.scope != "project" or record.host_root != cwd
+                or record.bound_session_id != argv[1] or self.git_service is None
+                or not self._authorize_project_verification_invocation(
+                    ["invoke", argv[1], argv[2]], record,
+                )):
+            raise ControlError("ENVIRONMENT_AUTHORITY_DENIED",
+                               "prepare-checkout requires an exact selected project verification")
+        _, sid, capability = argv
+        self._authorize_session(sid, record.principal_id)
+        repo = self._project_repository(record, cwd=cwd)
+        root = self.config.workspace_root.resolve(strict=True)
+        if (cwd != root / repo or cwd.is_symlink()
+                or self._configured_project_root(root, repo) != cwd):
+            raise ControlError("ENVIRONMENT_WORKSPACE_ESCAPE", "verification requires the registered root")
+        service = self.environment_service
+        pkg = service._pkg()
+        store = service._store(pkg)
+        try:
+            session = pkg.sessions.Session.open(
+                state_dir=service.state_dir, session_id=sid, backend="store", store=store,
+            )
+            snap = session.snapshot
+            if (snap.get("session_id") != sid
+                    or snap.get("authenticated_principal_id") != record.principal_id
+                    or snap.get("lifecycle") not in {"active", "checkpointed"}
+                    or (snap.get("workspace") or {}).get("root") != str(root)):
+                raise ControlError("ENVIRONMENT_AUTHORITY_DENIED", "session is not active in this workspace")
+            campaign = (snap.get("campaign") or {}).get("identity")
+            authority = session.effective_authority()
+            revision = authority.get("revision")
+            bindings = [item for item in snap.get("bindings", [])
+                        if isinstance(item, dict) and item.get("capability") == capability]
+            allowed = authority.get("invocable", [])
+            if (not isinstance(campaign, str)
+                    or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,159}", campaign)
+                    or not isinstance(revision, str) or not re.fullmatch(r"[0-9a-f]{64}", revision)
+                    or repo not in authority.get("writable", [])
+                    or repo in authority.get("protected_repositories", [])
+                    or {"write", "invoke"} & set(authority.get("denied", []))
+                    or not isinstance(allowed, list) or not {"*", capability}.intersection(allowed)
+                    or len(bindings) != 1
+                    or any(g.get("repository") == repo for g in authority.get("scope_grants", []))
+                    or repo in self.config.environment_scope_grants.get(campaign, {})):
+                raise ControlError("ENVIRONMENT_AUTHORITY_DENIED",
+                                   "need one bound verification and existing unbound writable scope")
+            selected = (snap.get("selected_checkouts") or {}).get(repo)
+            if (not isinstance(selected, dict) or selected.get("clean") is not True
+                    or selected.get("repository") != repo or selected.get("path") != str(cwd)
+                    or selected.get("branch") != "main" or selected.get("version_control") != "git"
+                    or not re.fullmatch(r"(?:[0-9a-f]{40}|[0-9a-f]{64})", selected.get("head") or "")):
+                raise ControlError("WORKTREE_CONFLICT", "verification requires selected clean main")
+            head = selected["head"]
+            try:
+                primary = pkg.workspace.verify_registered_checkout(
+                    cwd, repository=repo, workspace_root=root, expected_repository_root=cwd,
+                    expected_branch="main", expected_head=head,
+                )
+            except Exception as error:
+                raise ControlError("WORKTREE_CONFLICT", "selected primary checkout changed") from error
+            for field_name in ("checkout_identity", "git_common_directory_identity", "manifest_identity"):
+                if not primary.get(field_name) or primary[field_name] != selected.get(field_name):
+                    raise ControlError("WORKTREE_CONFLICT", "selected primary checkout identity changed")
+            # Bind the namespace to the owner, not a client-supplied path or ref.
+            key = hashlib.sha256(json.dumps([record.principal_id, sid, campaign, repo]).encode()).hexdigest()[:24]
+            name = "verify-" + key
+            branch = "verification/" + key
+            target = root / name
+            scope = {"kind": "worktree", "repository": repo, "branch": branch,
+                     "checkout": str(target), "paths": None, "exclusive": False}
+            for claim in pkg.claims.active_claims(service._read_latest_claims(pkg, store)).values():
+                if claim.get("repository") != repo:
+                    continue
+                existing = pkg.claims.normalize_scope(claim.get("scope"), repo)
+                if pkg.claims.scopes_conflict(scope, existing) is not None:
+                    raise ControlError("WORKTREE_CONFLICT", "active claim overlaps the proposed checkout")
+        finally:
+            store.close()
+
+        # A failed Store CAS must not create another tree or adopt an unrelated
+        # existing path. Reuse only this owner's pending exact registration.
+        with self._lock:
+            pending = self._pending_verifications.get(key)
+        git = self.git_service
+        if pending is None:
+            prepared = git.worktree_prepare(
+                repo, name=name, branch=branch, source_ref="origin/main", expected_main=head,
+            )
+            if (prepared.get("clean") is not True or prepared.get("branch") != branch
+                    or prepared.get("head") != head or prepared.get("authoritative_head") != head
+                    or prepared.get("path") != name):
+                raise ControlError("WORKTREE_CONFLICT", "prepared checkout differs from the selected revision")
+        else:
+            git.refresh_verification_main(repo, cwd)
+
+        approval = f"campaign-writable-checkout:{campaign}:{repo}:{sid}"
+        grant = ["scope-grant", sid, "--campaign-id", campaign, "--repository", repo,
+                 "--expected-authority-revision", revision, "--approval-reference", approval,
+                 "--workspace-checkout", name]
+        self._authorize_scope_grant_argv(grant, cwd, record)
+        facts = json.loads(grant[grant.index("--owner-authorized-checkout-json") + 1])
+        if ("--campaign-writable-checkout" not in grant or facts.get("path") != str(target)
+                or facts.get("repository") != repo or facts.get("repository_root") != str(cwd)
+                or facts.get("head") != head or facts.get("branch") != branch
+                or facts.get("git_common_directory_identity") != primary["git_common_directory_identity"]
+                or not facts.get("checkout_identity") or (pending is not None and pending != facts)):
+            raise ControlError("WORKTREE_CONFLICT", "registered checkout identity changed")
+        for path in (cwd, target):
+            options = ["--ignored"] if path == target else []
+            status = git._host_git(path, ["status", "--porcelain=v1", "--untracked-files=all", *options])
+            if status.returncode or status.stdout.strip():
+                raise ControlError("WORKTREE_CONFLICT", "verification checkout is dirty or unreadable")
+        if (git._host_git(cwd, ["symbolic-ref", "-q", "HEAD"]).stdout.strip() != "refs/heads/main"
+                or git._host_git(cwd, ["rev-parse", "--verify", "refs/remotes/origin/main"]).stdout.strip() != head
+                or git._host_git(cwd, ["rev-parse", "--verify", "HEAD"]).stdout.strip() != head):
+            raise ControlError("WORKTREE_CONFLICT", "published main changed during preparation")
+        with self._lock:
+            self._pending_verifications[key] = facts
+            while len(self._pending_verifications) > 256:
+                self._pending_verifications.popitem(last=False)
+        def action(operation: str, **arguments: Any) -> dict[str, Any]:
+            return {"project": repo, "operation": operation,
+                    "arguments": {"session_id": sid, **arguments}}
+
+        return grant, {
+            "repository": repo, "workspace_checkout": name, "branch": branch, "head": head,
+            "checkout_identity": facts["checkout_identity"],
+            "verify": action("verify", capability=capability),
+            "cleanup_after_complete": {
+                "path": str(target), "branch": branch, "expected_head": head,
+                "checkout_identity": facts["checkout_identity"],
+                "requires": "completed session, no claims, same registered identity, branch and head, "
+                            "clean including untracked and ignored files, merged into main; never force",
+            },
+            "reservation": key,
+        }
+
     def _authorize_scope_grant_argv(
         self, argv: list[str], cwd: Path, record: _GrantRecord,
     ) -> None:
@@ -5946,6 +6089,10 @@ class EnvironmentRPCServer:
         request_id = request.get("request_id")
         if not isinstance(request_id, str) or not request_id.startswith("req_") or len(request_id) > 80:
             raise ControlError("ENVIRONMENT_RPC_INVALID_REQUEST", "stable request identity is invalid")
+        preparation = None
+        if command == "prepare-checkout":
+            argv, preparation = self._prepare_verification_checkout(argv, cwd, record)
+            command = "scope-grant"
         if command == "claim-recover":
             recovery_request = self._authorize_claim_recovery_argv(argv, cwd, record)
             result = self._perform_claim_recovery(
@@ -6100,6 +6247,27 @@ class EnvironmentRPCServer:
                         "stderr": "",
                         "exit_code": 0,
                     }}
+        # A single recorded binding query can use this request's canonical
+        # snapshot. Do not cache permission decisions or handle preflight here.
+        # The outer dispatcher still records the authenticated read activity.
+        if (command == "capabilities" and len(argv) == 3
+                and argv[1] == session_id and record.bound_session_id == session_id
+                and isinstance(authorized_snapshot, dict)
+                and authorized_snapshot.get("session_id") == session_id
+                and authorized_snapshot.get("authenticated_principal_id") == record.principal_id
+                and re.fullmatch(r"--capability=[A-Za-z0-9][A-Za-z0-9._:/@-]{0,255}", argv[2])):
+            identity = argv[2].split("=", 1)[1]
+            bindings = authorized_snapshot.get("bindings")
+            if isinstance(bindings, list) and all(isinstance(b, dict) for b in bindings):
+                matches = [b for b in bindings
+                           if identity in (b.get("capability"), b.get("binding_id"))]
+                if matches:
+                    text = json.dumps(matches, ensure_ascii=False, indent=2, sort_keys=True) + "\n"
+                    if len(text.encode("utf-8")) <= MAX_RESPONSE_BYTES // 2:
+                        return {"ok": True, "result": {
+                            "exit_code": 0, "stdout": text, "stderr": "",
+                            "request_id": request_id, "principal_id": record.principal_id,
+                        }}
         cli_source = self.environment_service.environment_path
         rights_source = (
             getattr(self.environment_service, "rights_provenance_path", None)
@@ -6158,6 +6326,35 @@ class EnvironmentRPCServer:
         )
         stdout = completed.stdout[:output_limit]
         stderr = bounded_diagnostic(completed.stderr, output_limit)
+        if preparation is not None:
+            reservation = preparation.pop("reservation")
+            if completed.returncode == 0:
+                receipt = json.loads(stdout)
+                granted = receipt.get("repository_identity") or {}
+                if (receipt.get("session_id") != session_id
+                        or receipt.get("campaign_id") != argv[argv.index("--campaign-id") + 1]
+                        or receipt.get("repository") != preparation["repository"]
+                        or receipt.get("authorized_by_principal_id") != record.principal_id
+                        or any(granted.get(k) != preparation[k]
+                               for k in ("checkout_identity", "branch", "head"))):
+                    raise ControlError("ENVIRONMENT_PUBLICATION_AMBIGUOUS",
+                                       "reconcile the checkout grant before proceeding")
+                with self._lock:
+                    self._pending_verifications.pop(reservation, None)
+                preparation.update(status="prepared", scope_grant_identity=receipt["identity"],
+                                   authority_revision=receipt["authority_revision_after"])
+            else:
+                verify = preparation.pop("verify")
+                preparation["status"] = "grant-not-confirmed"
+                try:
+                    diagnostic = json.loads(stderr).get("diagnostics", {})
+                except (ValueError, AttributeError):
+                    diagnostic = {}
+                if (isinstance(diagnostic, dict)
+                        and diagnostic.get("code") == "authority-scope-conflict"
+                        and diagnostic.get("publication_completed") is False):
+                    preparation["retry"] = {**verify, "operation": "prepare_checkout"}
+            stdout = json.dumps(preparation, sort_keys=True)
         if command == "accept" and completed.returncode == 0:
             if not isinstance(session_id, str):
                 raise ControlError(

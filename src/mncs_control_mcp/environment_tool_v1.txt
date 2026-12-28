@@ -4,6 +4,7 @@ enter arguments where configured: {"definition":".mncs/project-environment.json"
 Use continuation for existing work. Select by campaign_id, session_id or task_identity.
 @completion@
 verify takes the exact bound capability, e.g. {"capability":"mncs-environment:test/environment-ambience"} for mncs-environment. status=deferred-coordination or returncode=null means nothing ran, even with exit_code=0.
+For isolated verification from clean published main, prepare_checkout takes session_id and capability only. Run the returned verify, then complete. Use cleanup_after_complete only if all guards hold.
 scope_grant takes campaign_id, session_id, repository and expected_authority_revision from authority.revision.
 Use workspace_checkout for a sibling (workspace-relative) or checkout_path inside the repository (repository-relative). Never both or absolute paths.
 For an already writable repository use approval_reference campaign-writable-checkout:<campaign_id>:<repository>:<session_id>. New scope needs an owner grant. Checkout and claims are rechecked.
