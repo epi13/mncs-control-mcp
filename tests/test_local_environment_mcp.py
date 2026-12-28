@@ -2757,3 +2757,60 @@ def test_bounded_failure_diagnostic(stdout):
 def test_context_preserves_omission_counts():
     payload = {"projects_truncated": True, "continuation": {"repositories_omitted": 18}}
     assert LocalEnvironmentMCP._compact_context(payload) == payload
+
+
+def test_completion_guidance_and_validation(monkeypatch):
+    import re
+
+    captured = {}
+
+    class Server:
+        def tool(self, **kwargs):
+            captured.update(kwargs)
+            return lambda fn: fn
+
+        def run(self, **kwargs):
+            pass
+
+    monkeypatch.setitem(sys.modules, "mcp.server.fastmcp", SimpleNamespace(FastMCP=lambda _: Server()))
+    local_environment_mcp.main()
+    description = captured["description"]
+    example = re.search(r'\{"outcome":"completed"\}', description)
+    assert example and "1-128" in description and "optional summary" in description
+    assert "retry_pending=true" in description and "pending completion" in description
+    context = _ProjectContext("grant", "/workspace/example", "ses_selected")
+    argv, selected = _build_argv("complete", json.loads(example.group()), context, "example")
+    assert selected and argv == ["complete", "ses_selected", "--outcome", "completed"]
+    for length in (1, 128):
+        outcome = "x" * length
+        args = {"outcome": outcome, "summary": "more details"}
+        assert _build_argv("complete", args, context, "example")[0][2:] == [
+            "--outcome", outcome, "--summary", "more details",
+        ]
+    bridge = LocalEnvironmentMCP()
+    monkeypatch.setattr(bridge, "_context", lambda *_: pytest.fail("unexpected owner lookup"))
+    for args in (
+        {"summary": "details"}, {"outcome": "a" * 129}, {"outcome": ""},
+        {"outcome": " "}, {"outcome": "x\x00y"}, {"outcome": True},
+        {"outcome": "done", "retry_pending": True}, {"retry_pending": 1},
+    ):
+        result = bridge.invoke("example", "complete", {"campaign_id": "cmp_test", **args})
+        assert result["ok"] is False
+        message = result["error"]["message"]
+        assert example.group() in message and "1-128" in message and "optional summary" in message
+        with pytest.raises(ValueError):
+            _build_argv("complete", args, context, "example")
+
+
+def test_entry_timing_allowlist():
+    compact = LocalEnvironmentMCP._compact_context
+    timings = {
+        "lock_wait": 0, "store_open": 0.5, "selection_and_session": 1,
+        "ambient_and_context": 2.375, "lock_held_to_response": 4,
+    }
+    payload = {"entry": {"private": "ignored", "timing_ms": {**timings, "unknown": 5}}}
+    assert compact(payload) == {"entry": {"timing_ms": timings}}
+    for invalid in [True, -1, float("nan"), float("inf"), "1", {}, None]:
+        assert compact({"entry": {"timing_ms": {"store_open": invalid}}}) == {}
+    assert compact({"entry": {"other": 1}}) == {}
+    assert compact({}) == {}

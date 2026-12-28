@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 import os
 import re
 import secrets
@@ -159,6 +160,32 @@ def _fields(arguments: Any, allowed: set[str]) -> dict[str, Any]:
     if unknown:
         raise ValueError(f"unsupported arguments for operation: {', '.join(unknown)}")
     return arguments
+
+
+_COMPLETION_GUIDANCE = (
+    'complete requires an outcome of 1-128 characters, e.g. {"outcome":"completed"}, '
+    'with optional summary for details. Use retry_pending=true instead of outcome '
+    'only to retry a pending completion.'
+)
+
+
+def _completion_options(values: dict[str, Any]) -> list[str]:
+    retry = values.get("retry_pending", False)
+    outcome = values.get("outcome")
+    if type(retry) is not bool:
+        raise ValueError("retry_pending must be a boolean. " + _COMPLETION_GUIDANCE)
+    if retry:
+        if "outcome" in values:
+            raise ValueError(_COMPLETION_GUIDANCE)
+        options = ["--retry-pending"]
+    else:
+        if (not isinstance(outcome, str) or not outcome.strip()
+                or len(outcome) > 128 or "\x00" in outcome):
+            raise ValueError(_COMPLETION_GUIDANCE)
+        options = ["--outcome", outcome]
+    if "summary" in values:
+        options.extend(["--summary", _string(values["summary"], "summary")])
+    return options
 
 
 def _session_argument(arguments: dict[str, Any], context: _ProjectContext) -> str:
@@ -533,20 +560,7 @@ def _build_argv(
                 argv.extend([flag, *_string_list(values[field], field)])
         return argv, True
     if operation == "complete":
-        retry = values.get("retry_pending", False)
-        outcome = values.get("outcome")
-        if type(retry) is not bool:
-            raise ValueError("retry_pending must be a boolean")
-        if retry == (outcome is not None):
-            raise ValueError("complete requires exactly one of outcome or retry_pending=true")
-        argv = ["complete", session_id]
-        if retry:
-            argv.append("--retry-pending")
-        else:
-            argv.extend(["--outcome", _string(outcome, "outcome", max_length=128)])
-        if "summary" in values:
-            argv.extend(["--summary", _string(values["summary"], "summary")])
-        return argv, True
+        return ["complete", session_id, *_completion_options(values)], True
     if operation == "retire":
         repository = _string(values.get("repository"), "repository", max_length=128)
         if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}", repository):
@@ -1031,6 +1045,19 @@ class LocalEnvironmentMCP:
             "actions", "next_commands", "project_count", "projects_truncated",
         )
         compact = {key: payload[key] for key in keys if key in payload}
+        entry = payload.get("entry")
+        timings = entry.get("timing_ms") if isinstance(entry, dict) else None
+        if isinstance(timings, dict):
+            observed = {}
+            for field in (
+                "lock_wait", "store_open", "selection_and_session",
+                "ambient_and_context", "lock_held_to_response",
+            ):
+                value = timings.get(field)
+                if (type(value) is int or (type(value) is float and math.isfinite(value))) and value >= 0:
+                    observed[field] = value
+            if observed:
+                compact["entry"] = {"timing_ms": observed}
         # Environment already supplies a bounded, authoritative Rights
         # projection. Preserve that provider-owned summary at the admission
         # boundary instead of forcing each consumer to reconstruct it.
@@ -1321,6 +1348,11 @@ class LocalEnvironmentMCP:
         try:
             if cwd:
                 cwd = _relative_path(cwd, "cwd")
+            if operation == "complete":
+                # Invalid completions need no grant or Store-backed continuation.
+                _completion_options(_fields(arguments, {
+                    *SESSION_SELECTOR_FIELDS, "outcome", "retry_pending", "summary",
+                }))
             context = self._context(project, cwd)
             grant_before_select = context.grant
             selector_values: dict[str, Any] = {}
@@ -1468,49 +1500,29 @@ def main() -> None:
     @server.tool(
         name="mncs_environment",
         description=(
-            "Enter or continue one configured MNCS project and perform a named, "
-            "strictly validated Environment lifecycle operation. Supported operations "
-            "include enter, continuation, inspect, context, health, capabilities, "
-            "resume, verify, checkpoint, handoff, complete, claims, claim_recover, "
-            "retire, campaign_state, "
-            "environmental_capability, projections, session_updates, artifact_read, store_generation, and owner-approved "
-            "or campaign-writable scope_grant. environmental_capability is a bounded, read-only interpretation "
-            "of authenticated campaign evidence. session_updates is a read-only classified event delta for the selected session. "
-            "projections applies one exact declared projection through Environment's live claim and reconciliation gates. "
-            "Resume revalidates the selected "
-            "session. Verify runs one already-bound project verification capability "
-            "with its descriptor's fixed arguments and selected project authority. "
-            "The project and optional project-relative cwd "
-            "select one project directory. Continuation accepts an exact session_id, "
-            "campaign_id, or task_identity. Session operations may include these selectors "
-            "to reselect an authenticated context after an MCP process restart; Control "
-            "checks principal, project, checkout, and claim ownership before binding. Invoke is "
-                "limited to the typed Compiler application-build, Forge application-execution, "
-                "and Control worktree-prepare contracts. Worktree preparation is routed only "
-                "from the Control project context and records its repository as the Environment "
-                "effect target; Environment checks the selected session's repository authority "
-                "and Control verifies the requested ref and clean registered checkout. "
-            "For the next independent repository Work Intent, enter the target project with the same "
-            "campaign_id; its owner-controlled definition establishes a separate scoped session. "
-            "The previous session's writable repositories do not cap the campaign's later intents. "
-            "Scope_grant expands the current session and may use an exact configured owner grant to add repository scope, "
-            "or bind a Control-verified checkout in a repository already writable in the "
-            "campaign. A bridge that requires approval_reference may send the exact "
-            "campaign-writable-checkout:<campaign_id>:<repository>:<session_id> binding; "
-            "this selects a checkout without adding repository authority. Environment "
-            "revalidates the selected checkout, write scope, and claims. "
-            "Claim_recover applies one exact configured owner-approved claim generation after Control fences and verifies the former owner. "
-            "Capabilities accepts preflight (one bound capability identity) and optional "
-            "effect_repository to expose advisory checkout/effect/claim requirements "
-            "without execution permission; live admission remains mandatory. "
-            "Use the exact checkout name as project (e.g. mncs-compiler for compiler work, not MNCS). For existing work supply campaign_id to continuation when known. Discovery lists only eligible contexts. Use enter for new work; "
-            "Control assigns the authenticated consumer (do not supply consumer). "
-            "Capabilities accepts summary=true with limit/offset for a bounded availability page, "
-            "or capability for full detail of one identity. Inspect accepts section "
-            "(workspace, bindings, authority, readiness, events) and compact=true for lossless "
-            "shared JSON pointers. Context retains configuration, continuation, actions and "
-            "availability attention; it is recorded state, while health probes live readiness. "
-            "No shell or arbitrary CLI arguments are accepted."
+            "Use the exact project checkout name (e.g. mncs-compiler) and optional project-relative cwd. "
+            "Control assigns the consumer. No shell or arbitrary CLI arguments. "
+            "Operations: " + ", ".join(sorted(OPERATIONS)) + ". "
+            "For new work use enter. For another repository Work Intent, enter that project with "
+            "the same campaign_id for a separate scoped session. For existing work use continuation "
+            "with campaign_id when known. Session operations can also select by campaign_id, "
+            "session_id or task_identity after restart. Control verifies principal, checkout and claims. "
+            + _COMPLETION_GUIDANCE + " "
+            "context reports recorded state, health probes readiness and resume revalidates. "
+            "inspect accepts section (workspace, bindings, authority, readiness, events) and compact=true "
+            "for shared JSON pointers. capabilities accepts summary=true with limit/offset, capability "
+            "for detail, or preflight with a bound identity and optional effect_repository for advisory "
+            "requirements only. verify runs a bound verification with fixed arguments. "
+            "invoke supports only Compiler application-build, Forge application-execution and Control "
+            "worktree-prepare. Prepare from Control with authority over the target repository "
+            "and a verified ref and clean checkout. "
+            "scope_grant adds scope with an exact owner grant or binds an already writable checkout "
+            "without expanding authority. If required use approval_reference "
+            "campaign-writable-checkout:<campaign_id>:<repository>:<session_id>. "
+            "Environment rechecks checkout, write scope and claims. claim_recover requires an "
+            "owner-approved generation and fencing of the verified former owner. "
+            "environmental_capability interprets authenticated evidence and session_updates reads "
+            "event deltas. projections applies one declared projection with live claim and reconciliation gates."
         ),
     )
     def mncs_environment(
