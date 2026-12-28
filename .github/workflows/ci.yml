@@ -57,7 +57,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: b115996496e28d0e73b6fa414248914f273b8976
+          ref: 756d5ab407905351ee447e5649e3208205387f03
       - uses: actions/setup-python@v5
         with:
           python-version: "3.13"
@@ -65,6 +65,8 @@ jobs:
       - name: Check bounded diagnostics and authenticated checkout recovery
         run: |
           python -m pytest -q \
+            tests/test_local_environment_mcp.py::test_completion_guidance_and_validation \
+            tests/test_local_environment_mcp.py::test_entry_timing_allowlist \
             tests/test_local_environment_mcp.py::test_bounded_failure_diagnostic \
             tests/test_local_environment_mcp.py::test_context_preserves_omission_counts \
             tests/test_environment_sessions.py::test_campaign_continuation_recovers_one_authenticated_nested_checkout
