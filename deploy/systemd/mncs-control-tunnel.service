@@ -13,6 +13,8 @@ Environment=HOME=%h
 Environment=PATH=%h/.local/bin:%h/Documents/Projects/mncs-control-mcp/.venv/bin:%h/.cargo/bin:/usr/local/bin:/usr/bin:/bin
 Environment=MNCS_CONTROL_REPOSITORY=%h/Documents/Projects/mncs-control-mcp
 Environment=MNCS_CONTROL_TUNNEL_PROFILE=mncs-fedora
+# Store leases require a writable cache even on hits. Share the RPC owner cache.
+Environment=MNCS_STORE_ARTIFACT_CACHE=%h/.local/state/mncs-control-mcp/environment-rpc/native-applications/mncs-store
 ExecStart=%h/.local/share/mncs-control-mcp/run-tunnel.sh
 Restart=always
 RestartSec=10s
