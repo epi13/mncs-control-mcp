@@ -14,6 +14,7 @@ from pathlib import Path, PurePosixPath
 from typing import Any
 
 from .config import load_config
+from .errors import bounded_diagnostic
 from .native_application_contract import canonical_native_application_call
 
 MAX_FRAME = 256 * 1024
@@ -1148,7 +1149,7 @@ class LocalEnvironmentMCP:
                 "operation": operation,
                 "exit_code": result.get("exit_code"),
                 "result": payload,
-                "stderr": str(result.get("stderr", ""))[:2048],
+                "stderr": bounded_diagnostic(str(result.get("stderr", ""))),
             }
         stdout = result.get("stdout")
         return {
@@ -1156,7 +1157,7 @@ class LocalEnvironmentMCP:
             "operation": operation,
             "exit_code": result.get("exit_code"),
             "result": str(stdout)[:MAX_TOOL_RESULT_BYTES] if stdout is not None else result,
-            "stderr": str(result.get("stderr", ""))[:2048],
+            "stderr": bounded_diagnostic(str(result.get("stderr", ""))),
         }
 
     @staticmethod

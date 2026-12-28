@@ -1078,6 +1078,60 @@ class EnvironmentService:
                 )
             )
 
+        verified_grant_matches: dict[str, bool] = {}
+
+        def matches_granted_selection(snapshot: dict[str, Any], sid: str) -> bool:
+            # An explicit continuation can start at the registry root after
+            # Environment composed a sibling checkout from a scope grant.
+            # Never infer this link during discovery or from a grant alone.
+            if (requested_campaign_id is None or task_identity is not None
+                    or exact_session_id not in (None, sid)
+                    or snapshot.get("session_id") != sid
+                    or snapshot.get("authenticated_principal_id") != self.authenticated_principal_id
+                    or not isinstance(snapshot.get("campaign"), dict)
+                    or snapshot["campaign"].get("identity") != requested_campaign_id
+                    or not isinstance(working_checkout, dict)
+                    or working_checkout.get("repository") != repository
+                    or working_checkout.get("path") != working_checkout.get("repository_root")):
+                return False
+            if sid in verified_grant_matches:
+                return verified_grant_matches[sid]
+            workspace = self._config.workspace_root.resolve()
+            root = workspace / repository
+            selections = snapshot.get("selected_checkouts")
+            selected = selections.get(repository) if isinstance(selections, dict) else None
+            verifier = getattr(getattr(pkg, "workspace", None), "verify_registered_checkout", None)
+            if (working_checkout.get("path") != str(root)
+                    or working_checkout.get("workspace_root") != str(workspace)
+                    or not isinstance(snapshot.get("workspace"), dict)
+                    or snapshot["workspace"].get("root") != str(workspace)
+                    or not isinstance(selected, dict)
+                    or selected.get("source_ref") != "authenticated-scope-grant"
+                    or not selected.get("scope_grant_identity")
+                    or selected.get("git_common_directory_identity")
+                    != working_checkout.get("git_common_directory_identity")
+                    or not callable(verifier) or not callable(checkout_matcher)):
+                return False
+            grants = [grant for grant in scope_grants_for_session(sid)
+                      if grant.get("repository") == repository]
+            if (len(grants) != 1 or grants[0].get("identity") != selected["scope_grant_identity"]
+                    or not self._scope_grant_matches_checkout(snapshot, repository, grants, selected)):
+                return False
+            try:
+                verified = verifier(
+                    selected["path"], repository=repository, workspace_root=workspace,
+                    expected_repository_root=root, expected_branch=selected["branch"],
+                )
+            except Exception:
+                # A stale registration cannot establish a continuation.
+                return False
+            verified_grant_matches[sid] = bool(
+                isinstance(verified, dict)
+                and checkout_matcher(snapshot, verified)
+                and self._scope_grant_matches_checkout(snapshot, repository, grants, verified)
+            )
+            return verified_grant_matches[sid]
+
         def matches_working_checkout(
             snapshot: dict[str, Any], session_id: str | None = None,
         ) -> bool:
@@ -1099,6 +1153,9 @@ class EnvironmentService:
                     )
                     for claim in claims_by_session.get(session_id, [])
                 )
+            ) or bool(
+                isinstance(session_id, str)
+                and matches_granted_selection(snapshot, session_id)
             ) or bool(
                 isinstance(session_id, str)
                 and scope_grant_context_matches(snapshot, session_id)

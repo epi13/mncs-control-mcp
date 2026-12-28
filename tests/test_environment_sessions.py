@@ -1805,6 +1805,57 @@ def test_campaign_continuation_recovers_one_authenticated_nested_checkout(
         "ses_checkpoint_owner", "ses_uncheckpointed",
     ]
 
+    # A project-root request may explicitly name an authenticated session
+    # after a grant replaced its selection and the entry definition is gone.
+    snapshots.pop("ses_uncheckpointed")
+    claim_rows.clear()
+    sid = "ses_checkpoint_owner"
+    selected = snapshots[sid]["selected_checkouts"]["mncs-compiler"]
+    selected.update(recovered_checkout)
+    selected.update(source_ref="authenticated-scope-grant", scope_grant_identity="scope_one")
+    grant = {
+        "schema_version": "mncs.environment.authority-scope-grant/1",
+        "identity": "scope_one", "session_id": sid,
+        "campaign_id": "cmp_native_application", "repository": "mncs-compiler",
+        "scope": {"kind": "repository", "repository": "mncs-compiler"},
+        "authorized_by_principal_id": "principal-test",
+        "repository_identity": dict(recovered_checkout),
+    }
+    grants = [grant]
+    package.sessions.Session = SimpleNamespace(open=lambda **_: SimpleNamespace(
+        effective_authority=lambda: {"writable": ["mncs-compiler"], "scope_grants": grants},
+    ))
+    observed = dict(recovered_checkout, head="c" * 40)
+    package.workspace = SimpleNamespace(verify_registered_checkout=lambda *a, **kw: observed)
+
+    def resume(**selector):
+        store_instance.closed = False
+        return service.campaign_continuation(
+            "mncs-compiler", working_checkout=checkout_root, **selector,
+        )["status"]
+
+    assert resume(session_id=sid) == "ready"
+    assert resume(campaign_id="cmp_native_application") == "ready"
+    assert resume() != "ready"
+    observed["checkout_identity"] = "replacement"
+    assert resume(session_id=sid) != "ready"
+    observed.update(recovered_checkout)
+    grant["identity"] = "scope_other"
+    assert resume(session_id=sid) != "ready"
+    grant["identity"] = "scope_one"
+    grant["authorized_by_principal_id"] = "principal-other"
+    assert resume(session_id=sid) != "ready"
+    grant["authorized_by_principal_id"] = "principal-test"
+
+    def stale_checkout(*args, **kwargs):
+        raise ValueError("unregistered worktree")
+
+    package.workspace.verify_registered_checkout = stale_checkout
+    assert resume(session_id=sid) != "ready"
+    package.workspace.verify_registered_checkout = lambda *a, **kw: observed
+    grants.clear()
+    assert resume(session_id=sid) != "ready"
+
 
 def test_campaign_continuation_preserves_distinct_worktree_conflict(
     tmp_path: Path,

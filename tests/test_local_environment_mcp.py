@@ -2734,3 +2734,26 @@ def test_transport_error_and_double_grant_failure_never_loop_or_replay_mutation(
     assert ambiguous["error"]["code"] == "ENVIRONMENT_LOCAL_BRIDGE_FAILED"
     assert "cwd is required" in ambiguous["error"]["message"]
 
+
+
+@pytest.mark.parametrize("stdout", ["{}", "plain output"])
+def test_bounded_failure_diagnostic(stdout):
+    def present(stderr):
+        return LocalEnvironmentMCP._present("complete", {
+            "ok": True, "result": {"exit_code": 1, "stdout": stdout, "stderr": stderr},
+        })
+
+    assert present("short")["stderr"] == "short"
+    trace = "Traceback\n" + "語" * 4000 + "\nDisk quota exceeded (os error 122)"
+    response = present(trace)
+    assert response["exit_code"] == 1
+    diagnostic = response["stderr"]
+    assert diagnostic.startswith("Traceback\n")
+    assert diagnostic.endswith("Disk quota exceeded (os error 122)")
+    assert "truncated" in diagnostic
+    assert len(diagnostic.encode()) <= 2048
+
+
+def test_context_preserves_omission_counts():
+    payload = {"projects_truncated": True, "continuation": {"repositories_omitted": 18}}
+    assert LocalEnvironmentMCP._compact_context(payload) == payload

@@ -34,7 +34,7 @@ from .effect_admission import (
     PrincipalRegistry,
 )
 from .environment_sessions import _claim_matches_working_checkout
-from .errors import ControlError
+from .errors import ControlError, bounded_diagnostic
 from .native_application_contract import canonical_native_application_call
 from .project_identity import (
     project_repository_identity,
@@ -6157,7 +6157,7 @@ class EnvironmentRPCServer:
             else MAX_RESPONSE_BYTES // 2
         )
         stdout = completed.stdout[:output_limit]
-        stderr = completed.stderr[:output_limit]
+        stderr = bounded_diagnostic(completed.stderr, output_limit)
         if command == "accept" and completed.returncode == 0:
             if not isinstance(session_id, str):
                 raise ControlError(
