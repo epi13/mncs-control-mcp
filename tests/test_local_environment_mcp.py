@@ -2892,3 +2892,27 @@ def test_stdio_refreshes_help_on_a_connected_session(tmp_path):
         assert process.returncode == 0
 
     asyncio.run(exercise())
+
+
+def test_tool_help_examples_match_operation_arguments():
+    import re
+
+    listing = local_environment_mcp._tool_description()
+    assert listing and "@operations@" not in listing and "@completion@" not in listing
+    assert "distinct campaign_id" in listing
+    examples = [json.loads(raw) for raw in re.findall(r"\{[^{}]+\}", listing)]
+    enter, complete, verify = examples
+    assert enter["definition"] == ".mncs/project-environment.json"
+    assert complete == {"outcome": "completed"}
+    project = "mncs-environment"
+    context = _ProjectContext("grant", "/workspace/mncs-environment", "ses_task")
+    argv, _ = _build_argv("enter", enter, context, project)
+    assert argv[argv.index("--definition") + 1] == enter["definition"]
+    assert argv[argv.index("--campaign-id") + 1] == enter["campaign_id"]
+    argv, _ = _build_argv("verify", verify, context, project)
+    assert argv == ["invoke", "ses_task", "mncs-environment:test/environment-ambience"]
+    assert "status=deferred-coordination or returncode=null means nothing ran" in listing
+    assert "campaign_id, session_id, repository and expected_authority_revision from authority.revision" in listing
+    assert "workspace_checkout for a sibling (workspace-relative)" in listing
+    assert "checkout_path inside the repository (repository-relative)" in listing
+    assert "approval_reference campaign-writable-checkout:<campaign_id>:<repository>:<session_id>" in listing
