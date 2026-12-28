@@ -2773,6 +2773,7 @@ def test_completion_guidance_and_validation(monkeypatch):
             pass
 
     monkeypatch.setitem(sys.modules, "mcp.server.fastmcp", SimpleNamespace(FastMCP=lambda _: Server()))
+    monkeypatch.setattr(local_environment_mcp, "_run_stdio", lambda server: None)
     local_environment_mcp.main()
     description = captured["description"]
     example = re.search(r'\{"outcome":"completed"\}', description)
@@ -2806,7 +2807,7 @@ def test_entry_timing_allowlist():
     compact = LocalEnvironmentMCP._compact_context
     timings = {
         "lock_wait": 0, "store_open": 0.5, "selection_and_session": 1,
-        "ambient_and_context": 2.375, "lock_held_to_response": 4,
+        "ambient_and_context": 2.375, "lock_held_to_response": 4, "runtime_preparation": 0.01,
     }
     payload = {"entry": {"private": "ignored", "timing_ms": {**timings, "unknown": 5}}}
     assert compact(payload) == {"entry": {"timing_ms": timings}}
@@ -2814,3 +2815,80 @@ def test_entry_timing_allowlist():
         assert compact({"entry": {"timing_ms": {"store_open": invalid}}}) == {}
     assert compact({"entry": {"other": 1}}) == {}
     assert compact({}) == {}
+
+
+def test_tool_help_rejects_incomplete_or_invalid_replacements(monkeypatch, tmp_path):
+    help_path = tmp_path / "environment_tool_v1.txt"
+    monkeypatch.setattr(local_environment_mcp, "_TOOL_HELP", help_path)
+    assert local_environment_mcp._tool_description() is None
+    tokens = b"@operations@ @completion@"
+    for invalid in (
+        tokens, b"unrelated\n", tokens + b"\x00\n", tokens + b"\xff\n",
+        tokens + b"x" * 4096 + b"\n", tokens + tokens + b"\n",
+    ):
+        help_path.write_bytes(invalid)
+        assert local_environment_mcp._tool_description() is None
+
+
+def test_stdio_refreshes_help_on_a_connected_session(tmp_path):
+    import asyncio
+    import shutil
+
+    pytest.importorskip("mcp.server")
+    package = tmp_path / "mncs_control_mcp"
+    shutil.copytree(Path(local_environment_mcp.__file__).parent, package)
+    help_file = package / "environment_tool_v1.txt"
+    current = help_file.read_bytes()
+    help_file.write_bytes(b"Earlier help @operations@ @completion@\n")
+
+    async def exercise():
+        process = await asyncio.create_subprocess_exec(
+            sys.executable, "-B", "-m", "mncs_control_mcp.local_environment_mcp",
+            cwd=tmp_path, env={**os.environ, "PYTHONPATH": str(tmp_path)},
+            stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
+        )
+
+        async def send(method, number=None, **params):
+            message = {"jsonrpc": "2.0", "method": method, "params": params}
+            if number is not None:
+                message["id"] = number
+            process.stdin.write((json.dumps(message) + "\n").encode())
+            await process.stdin.drain()
+
+        async def read():
+            return json.loads(await asyncio.wait_for(process.stdout.readline(), 15))
+
+        try:
+            await send("initialize", 1, protocolVersion="2025-06-18", capabilities={},
+                       clientInfo={"name": "test", "version": "1"})
+            assert (await read())["result"]["capabilities"]["tools"]["listChanged"] is True
+            await send("notifications/initialized")
+            await send("tools/list", 2)
+            first, = (await read())["result"]["tools"]
+            assert first["description"].startswith("Earlier help")
+            help_file.write_bytes(b"incomplete")
+            await send("tools/list", 3)
+            assert (await read())["result"]["tools"] == [first]
+            replacement = tmp_path / "new-help"
+            replacement.write_bytes(current)
+            replacement.replace(help_file)
+            assert (await read())["method"] == "notifications/tools/list_changed"
+            await send("tools/list", 4)
+            refreshed, = (await read())["result"]["tools"]
+            assert refreshed == {**first, "description": local_environment_mcp._tool_description()}
+            await send("tools/call", 5, name="mncs_environment", arguments={
+                "project": "example", "operation": "complete", "arguments": {"summary": "test"},
+            })
+            result = (await read())["result"]["structuredContent"]
+            assert not result["ok"] and '{"outcome":"completed"}' in result["error"]["message"]
+        finally:
+            process.stdin.close()
+            try:
+                await asyncio.wait_for(process.wait(), 10)
+            except asyncio.TimeoutError:
+                process.kill()
+                await process.wait()
+                raise
+        assert process.returncode == 0
+
+    asyncio.run(exercise())

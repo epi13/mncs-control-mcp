@@ -1051,7 +1051,7 @@ class LocalEnvironmentMCP:
             observed = {}
             for field in (
                 "lock_wait", "store_open", "selection_and_session",
-                "ambient_and_context", "lock_held_to_response",
+                "ambient_and_context", "lock_held_to_response", "runtime_preparation",
             ):
                 value = timings.get(field)
                 if (type(value) is int or (type(value) is float and math.isfinite(value))) and value >= 0:
@@ -1488,6 +1488,92 @@ class LocalEnvironmentMCP:
             }}
 
 
+_TOOL_HELP = Path(__file__).with_name("environment_tool_v1.txt")
+
+
+def _tool_description() -> str | None:
+    """Read only compatible help data. Never reload executable code in a session."""
+    try:
+        with _TOOL_HELP.open("rb") as source:
+            data = source.read(4097)
+        if len(data) > 4096 or not data.endswith(b"\n"):
+            return None
+        template = data.decode("utf-8")
+    except (OSError, UnicodeError):
+        # During an upgrade the package may briefly be incomplete.
+        return None
+    if (template.count("@operations@") != 1 or template.count("@completion@") != 1
+            or any(not (char.isprintable() or char == "\n") for char in template)):
+        return None
+    return " ".join(template.splitlines()).replace(
+        "@operations@", ", ".join(sorted(OPERATIONS)),
+    ).replace("@completion@", _COMPLETION_GUIDANCE)
+
+
+async def _serve_stdio(server: Any) -> None:
+    import anyio
+    from mcp.server import NotificationOptions, Server
+    from mcp.server.stdio import stdio_server
+
+    # Use the SDK's public low-level transport for notification capabilities.
+    # FastMCP still owns the callable, schema, validation and result conversion.
+    protocol = Server("MNCS Environment")
+    protocol.call_tool(validate_input=False)(server.call_tool)
+    protocol.list_resources()(server.list_resources)
+    protocol.read_resource()(server.read_resource)
+    protocol.list_prompts()(server.list_prompts)
+    protocol.get_prompt()(server.get_prompt)
+    protocol.list_resource_templates()(server.list_resource_templates)
+    subscriber = None
+    description = (await server.list_tools())[0].description
+
+    @protocol.list_tools()
+    async def list_tools():
+        nonlocal subscriber, description
+        subscriber = protocol.request_context.session
+        description = _tool_description() or description
+        tool, = await server.list_tools()
+        return [tool.model_copy(update={"description": description})]
+
+    async def watch_help() -> None:
+        nonlocal description
+        previous = None
+        while True:
+            await anyio.sleep(2)
+            if subscriber is None:
+                continue
+            try:
+                info = _TOOL_HELP.stat()
+            except OSError:
+                continue
+            signature = (info.st_ino, info.st_mtime_ns, info.st_size)
+            if signature == previous:
+                continue
+            previous = signature
+            updated = _tool_description()
+            if updated is not None and updated != description:
+                description = updated
+                try:
+                    await subscriber.send_tool_list_changed()
+                except (anyio.BrokenResourceError, anyio.ClosedResourceError):
+                    return
+
+    options = protocol.create_initialization_options(
+        notification_options=NotificationOptions(tools_changed=True),
+    )
+    async with stdio_server() as streams, anyio.create_task_group() as tasks:
+        tasks.start_soon(watch_help)
+        try:
+            await protocol.run(*streams, options)
+        finally:
+            tasks.cancel_scope.cancel()
+
+
+def _run_stdio(server: Any) -> None:
+    import anyio
+    anyio.run(_serve_stdio, server)
+
+
 def main() -> None:
     try:
         from mcp.server.fastmcp import FastMCP
@@ -1499,31 +1585,7 @@ def main() -> None:
 
     @server.tool(
         name="mncs_environment",
-        description=(
-            "Use the exact project checkout name (e.g. mncs-compiler) and optional project-relative cwd. "
-            "Control assigns the consumer. No shell or arbitrary CLI arguments. "
-            "Operations: " + ", ".join(sorted(OPERATIONS)) + ". "
-            "For new work use enter. For another repository Work Intent, enter that project with "
-            "the same campaign_id for a separate scoped session. For existing work use continuation "
-            "with campaign_id when known. Session operations can also select by campaign_id, "
-            "session_id or task_identity after restart. Control verifies principal, checkout and claims. "
-            + _COMPLETION_GUIDANCE + " "
-            "context reports recorded state, health probes readiness and resume revalidates. "
-            "inspect accepts section (workspace, bindings, authority, readiness, events) and compact=true "
-            "for shared JSON pointers. capabilities accepts summary=true with limit/offset, capability "
-            "for detail, or preflight with a bound identity and optional effect_repository for advisory "
-            "requirements only. verify runs a bound verification with fixed arguments. "
-            "invoke supports only Compiler application-build, Forge application-execution and Control "
-            "worktree-prepare. Prepare from Control with authority over the target repository "
-            "and a verified ref and clean checkout. "
-            "scope_grant adds scope with an exact owner grant or binds an already writable checkout "
-            "without expanding authority. If required use approval_reference "
-            "campaign-writable-checkout:<campaign_id>:<repository>:<session_id>. "
-            "Environment rechecks checkout, write scope and claims. claim_recover requires an "
-            "owner-approved generation and fencing of the verified former owner. "
-            "environmental_capability interprets authenticated evidence and session_updates reads "
-            "event deltas. projections applies one declared projection with live claim and reconciliation gates."
-        ),
+        description=_tool_description() or _COMPLETION_GUIDANCE,
     )
     def mncs_environment(
         project: str, operation: str, arguments: dict[str, Any] | None = None,
@@ -1531,7 +1593,7 @@ def main() -> None:
     ) -> dict[str, Any]:
         return bridge.invoke(project, operation, arguments, cwd)
 
-    server.run(transport="stdio")
+    _run_stdio(server)
 
 
 if __name__ == "__main__":  # pragma: no cover - CLI entrypoint

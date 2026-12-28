@@ -1,0 +1,21 @@
+Use the exact project checkout name (e.g. mncs-compiler) and optional project-relative cwd.
+Control assigns the consumer.
+No shell or arbitrary CLI arguments.
+Operations: @operations@.
+Use enter for new work.
+For another repository Work Intent, enter that project with the same campaign_id for a separate scoped session.
+For existing work use continuation with campaign_id when known.
+Session operations can also select by campaign_id, session_id or task_identity after restart.
+Control verifies principal, checkout and claims.
+@completion@ context reports recorded state, health probes readiness and resume revalidates.
+inspect accepts section (workspace, bindings, authority, readiness, events) and compact=true for shared JSON pointers.
+capabilities accepts summary=true with limit/offset, capability for detail, or preflight with a bound identity and optional effect_repository for advisory requirements only.
+verify runs a bound verification with fixed arguments.
+invoke supports only Compiler application-build, Forge application-execution and Control worktree-prepare.
+Prepare from Control with authority over the target repository and a verified ref and clean checkout.
+scope_grant adds scope with an exact owner grant or binds an already writable checkout without expanding authority.
+If required use approval_reference campaign-writable-checkout:<campaign_id>:<repository>:<session_id>.
+Environment rechecks checkout, write scope and claims.
+claim_recover requires an owner-approved generation and fencing of the verified former owner.
+environmental_capability interprets authenticated evidence and session_updates reads event deltas.
+projections applies one declared projection with live claim and reconciliation gates.
