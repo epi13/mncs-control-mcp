@@ -51,3 +51,20 @@ jobs:
               json.loads(jf.read_text(encoding="utf-8"))
           print(f"Verified {len(required_mncs)} native MNCS files and {len(json_files)} preserved JSON artifacts.")
           PY
+
+  compatibility-control-regressions:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: b115996496e28d0e73b6fa414248914f273b8976
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - run: python -m pip install 'pytest>=8.3,<10' 'jsonschema>=4.23,<5'
+      - name: Check bounded diagnostics and authenticated checkout recovery
+        run: |
+          python -m pytest -q \
+            tests/test_local_environment_mcp.py::test_bounded_failure_diagnostic \
+            tests/test_local_environment_mcp.py::test_context_preserves_omission_counts \
+            tests/test_environment_sessions.py::test_campaign_continuation_recovers_one_authenticated_nested_checkout
