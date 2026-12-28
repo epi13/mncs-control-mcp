@@ -1583,7 +1583,32 @@ class EnvironmentService:
                     return True
                 return repository not in scope_grant_repos_for_session(target_session_id)
 
-            for session_id in session_ids:
+            # Narrow only the campaign snapshot scan, after checking the
+            # canonical inventory limit and exact-session membership above.
+            # Discovery and task-selector conflicts still need all campaigns.
+            campaign_sessions = session_ids
+            if (session_heads is not None and campaign_id is not None
+                    and task_identity is None and automatic_claim_session_id is None):
+                candidate_reader = getattr(
+                    getattr(pkg, "selection", None), "read_only_campaign_candidates", None,
+                )
+                if callable(candidate_reader):
+                    try:
+                        candidates = candidate_reader(store, session_heads, campaign_id)
+                    except Exception:
+                        # This optional projection never supplies authority.
+                        # Unavailable evidence falls back to canonical snapshots.
+                        candidates = None
+                    if (isinstance(candidates, list) and len(candidates) <= len(session_heads)
+                            and all(isinstance(sid, str) and sid in session_heads for sid in candidates)
+                            and len(set(candidates)) == len(candidates)):
+                        selected_ids = set(candidates)
+                        selected_ids.update(sid for sid in claims_by_session if sid in session_heads)
+                        if exact_session_id is not None:
+                            selected_ids.add(exact_session_id)
+                        campaign_sessions = sorted(selected_ids)
+
+            for session_id in campaign_sessions:
                 meta = (
                     self._get_snapshot_meta(state_key, session_id, session_heads[session_id])
                     if session_heads is not None and session_id in session_heads

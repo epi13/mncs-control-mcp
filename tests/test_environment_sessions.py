@@ -3334,3 +3334,97 @@ def test_relational_probe_requires_configured_pair(tmp_path, monkeypatch):
     (env / "mncs_env/relational.py").touch()
     assert _functional_check(env, tmp_path, rights)[0]
     assert not _functional_check(env, tmp_path)[0]
+
+
+def test_read_only_campaign_candidates(tmp_path):
+    service = EnvironmentService(_config(tmp_path))
+    service.authenticated_principal_id = "principal-test"
+    repository = "mncs-control-mcp"
+    (service._config.workspace_root / repository).mkdir()
+    campaign = "cmp_target"
+    snapshots = {
+        sid: {
+            "session_id": sid, "lifecycle": lifecycle,
+            "authenticated_principal_id": "principal-test",
+            "campaign": {"identity": identity, "work_intent": {"repositories": [repository]}},
+            "workspace": {"root": str(service._config.workspace_root)},
+            "provenance": {"definition_id": "def"},
+        }
+        for sid, lifecycle, identity in [
+            ("ses_target", "active", campaign), ("ses_history", "completed", campaign),
+            ("ses_changed", "active", "cmp_other"), ("ses_owner", "active", "cmp_other"),
+        ]
+    }
+    heads = {sid: 7 for sid in snapshots}
+    reads, calls = [], []
+    claims = {}
+    store = SimpleNamespace(
+        load_snapshot=lambda sid: reads.append(sid) or snapshots.get(sid),
+        read_claims=lambda: [], close=lambda: None,
+        list_sessions=lambda: sorted(heads),
+        generation=lambda: 3,
+        domain_bindings_at=lambda gen: [
+            (b"mncs.environment.session-snapshot/1", f"{sid}:snap:{rev}".encode())
+            for sid, rev in heads.items()
+        ],
+    )
+    package = SimpleNamespace(
+        claims=SimpleNamespace(active_claims=lambda _: claims), selection=SimpleNamespace(),
+    )
+
+    def project(actual_store, actual_heads, identity):
+        assert actual_store is store and actual_heads == heads and identity == campaign
+        calls.append(identity)
+        return ["ses_changed", "ses_target"]
+
+    package.selection.read_only_campaign_candidates = project
+    service._pkg = lambda: package
+    service._store = lambda _: store
+    service._observe_project_checkout = lambda _: {}
+    service._continuation_capsule = lambda _pkg, _store, sid, *a, **kw: {
+        "session_id": sid, "definition_id": "def", "workspace_root": "/work", "lifecycle": "active",
+    }
+
+    def lookup(identity=campaign, **selectors):
+        reads.clear()
+        calls.clear()
+        service._snapshot_meta_cache.clear()
+        return service.campaign_continuation(repository, identity, **selectors)
+
+    expected = lookup()
+    assert expected["status"] == "ready"
+    assert calls == [campaign] and reads == ["ses_changed", "ses_target"]
+    assert lookup(None)["status"] == "ambiguous-campaigns"
+    assert calls == [] and set(reads) == set(heads)
+    assert lookup(session_id="ses_history")["status"] == "not-found"
+    with pytest.raises(ControlError, match="does not belong"):
+        lookup(session_id="ses_changed")
+    claims["claim"] = {"session_id": "ses_owner", "repository": repository}
+    snapshots["ses_owner"]["campaign"]["identity"] = campaign
+    snapshots["ses_owner"]["authenticated_principal_id"] = "principal-other"
+    with pytest.raises(ControlError) as foreign:
+        lookup()
+    assert foreign.value.code == "ENVIRONMENT_AUTHORITY_DENIED"
+    assert "ses_owner" in reads
+    claims.clear()
+    snapshots["ses_owner"]["campaign"]["identity"] = "cmp_other"
+    for fallback in (None, ["ses_unknown"], ["ses_target", "ses_target"], "invalid"):
+        package.selection.read_only_campaign_candidates = lambda *_: fallback
+        assert lookup() == expected
+        assert set(reads) == set(heads)
+    def unavailable(*_):
+        raise OSError("optional projection unavailable")
+
+    package.selection.read_only_campaign_candidates = unavailable
+    assert lookup() == expected and set(reads) == set(heads)
+    del package.selection.read_only_campaign_candidates
+    assert lookup() == expected and set(reads) == set(heads)
+    package.selection.read_only_campaign_candidates = project
+    store.generation = lambda: None
+    assert lookup() == expected and set(reads) == set(heads) and not calls
+    store.generation = lambda: 3
+    heads.update({f"ses_bulk_{i}": 1 for i in range(10001)})
+    with pytest.raises(ControlError) as oversized:
+        lookup()
+    assert oversized.value.code == "ENVIRONMENT_LOOKUP_LIMIT"
+    assert not calls and not reads
