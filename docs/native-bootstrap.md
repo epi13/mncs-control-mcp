@@ -81,3 +81,19 @@ transport separately retains at most 32 serialized compiler products in
 are checked on lookup. Client grants and session responses do not enter
 this cache. Missing or changed files still require a new observation.
 The saved-file adapter is a subset of Language Service functionality.
+
+### Shared claims reads
+
+The local SDK repository page can use the Store lease already authorized
+for the selected session. Native claim_read checks the provider match,
+offset and count, returning a 48 KiB response ceiling. Only the exact read
+frame can enter this path. Control passes a read-only interface to the
+qualified Environment CLI projection at f20c5337dcfd. An unrecognized CLI
+source, mismatched runtime or different request uses the isolated owner.
+The same per-request grant, principal, session, audit and replay checks
+apply in both paths. The installed owner may promote its lease for audit.
+After promotion Store can release the retired reader's derived data while
+keeping its shared VM and maintenance lock until close.
+
+This adapter retains the existing Environment projection and lifecycle.
+It does not implement native claim ownership or workspace event delivery.

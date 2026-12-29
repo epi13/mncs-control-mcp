@@ -32,3 +32,12 @@ fn capability_page(count: u64, offset: u64, limit: u64) -> (result: Page) {
     let stop: u64 = offset +% limit;
     return Page { valid: true, start: start, end: select(stop > count, count, stop), more: stop < count };
 }
+
+// Only the exact bounded, read-only repository page can reuse a lease.
+// A scope mismatch must return to the independently selected owner.
+record ClaimRead { reuse: bool, max_bytes: u64 }
+
+fn claim_read(same_provider: bool, offset: u64, limit: u64) -> (result: ClaimRead) {
+    let admitted: bool = same_provider && offset <= 2147483647 && limit > 0 && limit <= 128;
+    return ClaimRead { reuse: admitted, max_bytes: select(admitted,49152,0) };
+}
