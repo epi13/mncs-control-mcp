@@ -1,0 +1,98 @@
+mncs 0.19;
+module mncs.control.tests.foreground;
+use mncs.test.assertions;
+use mncs.test.suite;
+use mncs.control.foreground.v1 as route;
+use mncs.control.mediation.v1 as control;
+use mncs.fabric.foreground.v1 as fabric;
+
+fn task() -> (result: route.Task) {
+    return route.Task { task_type: [114,117,110,45,97,112,112], project: [109,110,99,115,45,119,114,105,116,101],
+        node: [99,111,108,108,97,109,111,114,101,48,50,45,119,105,110,100,111,119,115], artifact_path: [116,101,115,116,115,47,102,105,120,116,117,114,101,115,47,102,111,114,101,103,114,111,117,110,100,47,98,117,110,100,108,101,46,106,115,111,110],
+        parameter_count: 1, model_override: false };
+}
+fn evidence() -> (result: route.Evidence) {
+    let req: control.ControlRequest = control.ControlRequest { request_id: 11, transport_kind: 0,
+        session_id: 42, capability_id: 6, capability_status: 3, is_mutating: true,
+        has_active_campaign: true, agent_capability_tier: 0, committed: false };
+    let b: fabric.Binding = fabric.Binding { job: [1;32], inventory: route.inventory(),
+        compiler: [3;32], provider: [4;32], files: 35, bytes: 235936, lease: 9, expires: 1300 };
+    let p: fabric.Peer = fabric.Peer { name: [99,111,108,108,97,109,111,114,101,48,50,45,119,105,110,100,111,119,115], authenticated: true,
+        ready: true, current: true, private_v1: true, compiler: b.compiler, provider: b.provider };
+    return route.Evidence { request: req, rights_available: true, writable: true, owner: true,
+        authorized_job: b.job, revision: route.revision(), verified: true,
+        binding: b, peer: p, command: 8, phase: 0, now: 100 };
+}
+
+test bounded_dispatch() -> (result: TestResult) {
+    let t: route.Task = task();
+    let e: route.Evidence = evidence();
+    let h: route.Handoff = route.dispatch(t,e);
+    return from_assertion(equals_bool(true,h.action == 1 && h.command == 8 && h.mode == 1 && h.capacity == 964 && h.job == e.binding.job
+        && h.inventory == e.binding.inventory && h.lease == 9
+        && route.dispatch(route.Task { ..t, task_type: [112,121,116,104,111,110] },e).action == 0
+        && route.dispatch(route.Task { ..t, project: [1] },e).action == 0
+        && route.dispatch(route.Task { ..t, node: [1] },e).action == 0
+        && route.dispatch(route.Task { ..t, artifact_path: [46,46] },e).action == 0
+        && route.dispatch(route.Task { ..t, parameter_count: 2 },e).action == 0
+        && route.dispatch(route.Task { ..t, model_override: true },e).action == 0,37001));
+}
+test no_implicit_authority() -> (result: TestResult) {
+    let t: route.Task = task();
+    let e: route.Evidence = evidence();
+    return from_assertion(equals_bool(true,
+        route.dispatch(t,route.Evidence { ..e, rights_available: false }).action == 0
+        && route.dispatch(t,route.Evidence { ..e, owner: false }).action == 0
+        && route.dispatch(t,route.Evidence { ..e, writable: false }).action == 0
+        && route.dispatch(t,route.Evidence { ..e, authorized_job: [2;32] }).action == 0
+        && route.dispatch(t,route.Evidence { ..e, request: control.ControlRequest { ..e.request, is_mutating: false } }).action == 0
+        && route.dispatch(t,route.Evidence { ..e, command: 5 }).action == 0
+        && route.dispatch(t,route.Evidence { ..e, now: 1300 }).action == 0
+        && route.dispatch(t,route.Evidence { ..e, peer: fabric.Peer { ..e.peer, authenticated: false } }).action == 0,37002));
+}
+test inventory_and_recovery() -> (result: TestResult) {
+    let t: route.Task = task();
+    let e: route.Evidence = evidence();
+    let pending: route.Handoff = route.dispatch(t,route.Evidence { ..e, phase: 1 });
+    let done: route.Handoff = route.dispatch(t,route.Evidence { ..e, phase: 2 });
+    return from_assertion(equals_bool(true,pending.action == 3 && pending.command == 0
+        && done.action == 2 && done.command == 0 && done.capacity == 0 && pending.mode == 0
+        && route.dispatch(t,route.Evidence { ..e, verified: false }).action == 0
+        && route.dispatch(t,route.Evidence { ..e, revision: [0;20] }).action == 0
+        && route.dispatch(t,route.Evidence { ..e, binding: fabric.Binding { ..e.binding, inventory: [2;32] } }).action == 0
+        && route.dispatch(t,route.Evidence { ..e, binding: fabric.Binding { ..e.binding, files: 34 } }).action == 0
+        && route.dispatch(t,route.Evidence { ..e, binding: fabric.Binding { ..e.binding, bytes: 235937 } }).action == 0,37003));
+}
+
+// Fabric win_evidence_tests.mncs fixture at 7e24450. Synthetic bytes
+// exercise the verifier only. They are never a worker receipt.
+fn put(b: [byte;952], off: u64, s: [byte; up_to 80]) -> (result: [byte;952]) {
+    return copy_span(b,off,s,0,s.len);
+}
+
+fn fixture() -> (result: [byte;952]) {
+    let zero: [byte;952] = [0;952];
+    let modes: [byte;952] = replace(replace(replace(replace(zero,8,7),12,3),16,7),20,3);
+    let sizes: [byte;952] = replace(replace(replace(replace(modes,28,3),32,1),36,12),468,11);
+    let screen: [byte;952] = replace(replace(replace(sizes,60,80),62,24),88,7);
+    let note: [byte;952] = put(put(screen,456,[72,101,108,108,111,32,119,111,114,108,100]),40,[72,101,108,108,111,32,119,111,114,108,100,33]);
+    let title: [byte;952] = put(note,100,[32,77,78,67,83,32,87,82,73,84,69,32,32,32,110,111,116,101,46,116,120,116,32,32,32,48,47,49,49]);
+    let saved: [byte;952] = put(put(title,260,[32,77,78,67,83,32,87,82,73,84,69,32,32,32,110,111,116,101,46,116,120,116,32,32,32,49,50,47,49,50]),340,[83,97,118,101,100]);
+    return replace(replace(replace(replace(saved,424,1),432,2),440,3),448,4);
+}
+
+test authenticated_receipt_only() -> (result: TestResult) {
+    let t: route.Task = task();
+    let e: route.Evidence = evidence();
+    let done: route.Evidence = route.Evidence { ..e, phase: 2 };
+    let r: fabric.Receipt = fabric.Receipt { job: e.binding.job, lease: 9, authenticated: true,
+        worker: t.node, completed: 1200, exited: true, status: 0, timed_out: false, truncated: false,
+        observation: fixture(), note: [72,101,108,108,111,32,119,111,114,108,100,33] };
+    return from_assertion(equals_bool(true,route.accepted(t,done,r)
+        && !route.accepted(t,e,r)
+        && !route.accepted(t,done,fabric.Receipt { ..r, authenticated: false })
+        && !route.accepted(t,done,fabric.Receipt { ..r, lease: 10 })
+        && !route.accepted(t,done,fabric.Receipt { ..r, job: [9;32] })
+        && !route.accepted(t,done,fabric.Receipt { ..r, note: [0;12] })
+        && !route.accepted(t,done,fabric.Receipt { ..r, observation: [0;951] }),37004));
+}

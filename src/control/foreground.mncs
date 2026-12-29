@@ -1,0 +1,70 @@
+mncs 0.19;
+module mncs.control.foreground.v1;
+
+use mncs.control.mediation.v1 as control;
+use mncs.fabric.foreground.v1 as fabric;
+
+// Only Task is decoded from the caller. Count every supplied parameter,
+// including duplicates. No arguments, environment, model or grant overrides.
+record Task {
+    task_type: [byte; up_to 32], project: [byte; up_to 64], node: [byte; up_to 64],
+    artifact_path: [byte; up_to 128], parameter_count: u64, model_override: bool
+}
+
+// The authenticated controller supplies the exact-effect decision, verified
+// source revision and inventory, durable phase and negotiated worker command.
+// None of these observations are flags in the caller's parameters.
+record Evidence {
+    request: control.ControlRequest, rights_available: bool, writable: bool, owner: bool,
+    authorized_job: [byte;32], revision: [byte;20], verified: bool,
+    binding: fabric.Binding, peer: fabric.Peer, command: u64, phase: u64, now: u64
+}
+
+record Handoff {
+    action: u64, command: u64, mode: u64, capacity: u64, job: [byte;32], inventory: [byte;32], lease: u64
+}
+
+fn revision() -> (result: [byte;20]) {
+    return [244,24,159,135,125,222,207,247,124,81,75,137,235,15,159,77,12,38,141,145];
+}
+fn inventory() -> (result: [byte;32]) {
+    return [146,134,86,99,120,188,39,135,246,169,17,138,31,231,202,186,228,196,216,235,240,111,230,62,40,80,210,62,36,195,215,142];
+}
+
+fn matches(t: Task) -> (result: bool) {
+    return t.task_type == [114,117,110,45,97,112,112] && t.project == [109,110,99,115,45,119,114,105,116,101]
+        && t.node == [99,111,108,108,97,109,111,114,101,48,50,45,119,105,110,100,111,119,115]
+        && t.artifact_path == [116,101,115,116,115,47,102,105,120,116,117,114,101,115,47,102,111,114,101,103,114,111,117,110,100,47,98,117,110,100,108,101,46,106,115,111,110]
+        && t.parameter_count == 1 && !t.model_override;
+}
+
+// Action 1 is the sole sending branch. A committed receipt is looked up
+// locally (2). An uncertain reservation (3) must never be reissued.
+fn dispatch(t: Task, e: Evidence) -> (result: Handoff) {
+    let empty: [byte;32] = [0;32];
+    let no: Handoff = Handoff { action: 0, command: 0, mode: 0, capacity: 0, job: empty, inventory: empty, lease: 0 };
+    let b: fabric.Binding = e.binding;
+    if !matches(t) || !e.verified || e.revision != revision()
+        || b.inventory != inventory() || b.files != 35 || b.bytes != 235936
+        || b.job == empty || e.authorized_job != b.job || b.lease == 0
+        || !e.request.is_mutating || e.request.session_id == 0 || e.request.request_id == 0
+        || e.request.capability_id == 0 || (e.request.capability_status != 2 && e.request.capability_status != 3) {
+        return no;
+    }
+    let decision: control.AdmissionOutcome = control.evaluate_control_admission(
+        e.request,e.rights_available,e.writable,e.owner);
+    if !decision.admitted { return no; }
+    let action: u64 = fabric.route(b,e.peer,e.now,e.phase);
+    if action == 0 || (action == 1 && e.command != 8) { return no; }
+    let local: Handoff = Handoff { action: action, command: 0, mode: 0, capacity: 0, job: b.job, inventory: b.inventory, lease: b.lease };
+    if action == 1 { return Handoff { ..local, command: 8, mode: 1, capacity: 964 }; }
+    return local;
+}
+
+// Require durable commitment and authenticated bytes. Do not interpret a
+// guest observation, an exit code, or an unbound packet as a receipt.
+fn accepted(t: Task, e: Evidence, r: fabric.Receipt) -> (result: bool) {
+    let h: Handoff = dispatch(t,e);
+    return h.action == 2 && r.observation.len == 952 && r.note.len == 12
+        && fabric.accepted(e.binding,r);
+}
