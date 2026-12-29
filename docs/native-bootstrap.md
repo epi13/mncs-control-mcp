@@ -39,16 +39,27 @@ All remote workers executed the native binary phase under `PATH=/nonexistent` vi
 
 1. **Resident MCP/JSON-RPC Stdio & Socket Daemon Operation**: Long-running native stdio framing, TCP/TLS/Unix-socket serving, polling/event-loop concurrency, and durable on-disk session/audit persistence remain gated on native I/O, socket, and durable file capability bindings in `mncs-language` / `mncs-compiler` / `mncs-platform`.
 2. **Transitional Standalone ELF Construction**: Standalone native ELF construction remains transitional via C11 emission + GCC/Clang pending direct native machine-code emission in `mncs-compiler`.
-3. **Live Fabric Controller Transport**: Remote dispatch still transits the running Python Fabric controller daemon (`0.2.0a31`).
+3. **Live Fabric Controller Transport**: Verify the active controller separately. Fedora uses native-controller with a compatibility client in the Control environment.
 
 ## Installed Control transport
 
-For an existing Fedora profile with the Control virtual environment, run
-`../mncs-fabric/deploy/native/install-client.sh --control` from this checkout.
-The installer builds the pinned compatibility transport and Fabric client from
-Git history, so both repositories need full history. The systemd unit runs
-the installed launcher under ~/.local/share/mncs-control-mcp. After updating
-the unit, reload the user manager and restart mncs-control-tunnel.service.
-Check fabric_status for dispatch_allowed before submitting work.
-The compatibility transport at dcc84f5 negotiates the native output limit
-and uses whole-second timeouts for bounded Python jobs.
+For a configured Fedora profile retain the installed Fabric client. Select the exact
+transport from this main branch, including packaged MNCS policy and constrained
+receipt. Fetch full Git history first. The historical Fabric --control recipe can
+downgrade the Control wheel. Do not use it for standalone Control upgrades.
+
+```bash
+set -euo pipefail
+rev=$(cat deploy/installed-control.rev)
+git merge-base --is-ancestor "$rev" HEAD
+stage=$(mktemp -d)
+git archive "$rev" pyproject.toml LICENSE README.md src | tar -x -C "$stage"
+cmp src/control/residency.mncs "$stage/src/mncs_control_mcp/resources/residency.mncs"
+uv build --no-config --wheel "$stage" -o "$stage/wheels"
+sha256sum "$stage"/wheels/*.whl
+```
+
+Follow [qualification, installation and recovery](residency.md) before activation.
+The tunnel starts the installed virtual environment. Verify residency mode, artifact
+identity and a fresh authenticated continuation after handoff. Package version alone
+cannot distinguish compatibility builds. Recheck the pin after Fabric updates.

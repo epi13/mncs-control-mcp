@@ -12,12 +12,25 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: b6bb1dc3ef9ffef28a0fc95fafd531024b11f48f
+          path: native
+          persist-credentials: false
+      - id: transport
+        run: |
+          rev=$(cat native/deploy/installed-control.rev)
+          [[ "$rev" =~ ^[0-9a-f]{40}$ ]] || exit 1
+          echo "revision=$rev" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ steps.transport.outputs.revision }}
+          path: installed
+          persist-credentials: false
+      - run: cmp native/src/control/residency.mncs installed/src/mncs_control_mcp/resources/residency.mncs
       - uses: actions/setup-python@v5
         with:
           python-version: "3.13"
       - run: python -m pip install 'pytest>=8.3,<10' 'jsonschema>=4.23,<5' 'mcp>=1.29,<2'
       - name: Check bounded diagnostics and authenticated checkout recovery
+        working-directory: installed
         run: |
           python -m pytest -q \
             tests/test_residency.py \
