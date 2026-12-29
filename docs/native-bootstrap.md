@@ -63,3 +63,21 @@ Follow [qualification, installation and recovery](residency.md) before activatio
 The tunnel starts the installed virtual environment. Verify residency mode, artifact
 identity and a fresh authenticated continuation after handoff. Package version alone
 cannot distinguish compatibility builds. Recheck the pin after Fabric updates.
+
+## Operational transport residency
+
+The compatibility revision in deploy/installed-control.rev queues entry,
+claims, checkpoint and completion frames before they borrow a Store lease.
+The queue is local to the authenticated socket owner. Separate CLI users
+still coordinate through Store. Invocation and discovery can reenter the
+owner independently. The existing per-grant and session checks run after
+admission. Never replay an interrupted publication on a new request ID.
+
+For the Fedora user tunnel select an owner-private native application cache
+with MNCS_NATIVE_APPLICATION_CACHE_DIR. The tested policy uses eight entries
+and 64 MiB on disk. The compiler verifies its own compiled artifacts. The
+transport separately retains at most 32 serialized compiler products in
+512 KiB. Source, direct dependency, compiler identity and packaged inputs
+are checked on lookup. Client grants and session responses do not enter
+this cache. Missing or changed files still require a new observation.
+The saved-file adapter is a subset of Language Service functionality.
