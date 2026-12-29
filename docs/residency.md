@@ -30,3 +30,13 @@ Capability page boundaries and freshness decisions are native. The installed
 Environment still constructs session status and durably audits reads. A
 capability summary is a projection of a recorded snapshot only. Preflight,
 rights checks and mutations continue through their existing owner interfaces.
+
+### Local stdio carrier
+
+New local Environment connections use a single-tool JSON-lines carrier.
+The packaged schema is the SDK projection of the same callable. The carrier
+serializes access to one mutable session selection and bounds queued calls by
+the native outstanding limit. Cancellation can withdraw queued work. Reconcile
+a dispatched mutation before retrying after a disconnect. Existing processes
+keep their loaded code until their owning client opens a new connection.
+Inspect bridge and owner memory separately and include both in capacity planning.
