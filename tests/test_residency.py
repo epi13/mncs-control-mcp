@@ -135,3 +135,43 @@ def test_local_stdio_negotiation_and_bounds(tmp_path):
     finally:
         p.stdin.close()
         assert p.wait(timeout=15) == 0
+
+
+def test_relinquish_before_child_keeps_active_borrowers_independent():
+    import threading
+    from mncs_control_mcp.environment_sessions import EnvironmentService
+    from mncs_control_mcp.residency import BurstLease
+
+    disposed = []
+    service = object.__new__(EnvironmentService)
+    service._request_store = threading.local()
+    service._close_store_quietly = disposed.append
+    service._burst = BurstLease(30000, disposed.append)
+    with service.request_store_scope():
+        service._request_store.lease = ("owner", "idle")
+        other = threading.Thread(target=service.relinquish_store)
+        other.start()
+        other.join()
+        assert not disposed
+        service._burst.put("owner", "between")
+        service.relinquish_store()
+        service.relinquish_store()
+        assert service._request_store.lease is None
+        assert disposed == ["idle", "between"]
+        service._request_store.lease = ("owner", "audit")
+    assert service._burst.take("owner") == "audit"
+    service._burst.close()
+
+
+def test_authorized_section_transport_has_no_extra_options():
+    from mncs_control_mcp.environment_rpc import _inspection_section
+
+    for section in ("authority", "readiness", "bindings", "workspace", "events"):
+        request = ["inspect", "session", "--section=" + section]
+        assert _inspection_section(request) == section
+        assert _inspection_section(request + ["--compact"]) == section
+        assert _inspection_section(request + ["--other"]) is None
+        assert _inspection_section(request + ["--compact", "--compact"]) is None
+    for request in ([], ["inspect", "session"], ["inspect", "session", "--section=unknown"],
+                    ["invoke", "session", "--section=authority"]):
+        assert _inspection_section(request) is None

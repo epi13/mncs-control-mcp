@@ -497,6 +497,17 @@ class EnvironmentService:
                 else:
                     self._close_store_quietly(lease[1])
 
+    def relinquish_store(self) -> None:
+        """Drop only idle handles before a separate Environment owner opens."""
+        local = self._request_store
+        lease = getattr(local, "lease", None)
+        if lease is not None:
+            local.lease = None
+            self._close_store_quietly(lease[1])
+        # No valid pool key can match None. take disposes a mismatched slot
+        # under the existing token/expiry protocol, never an active borrower.
+        self._burst.take(None)
+
     def _release_pooled_store(
         self, pool_key: tuple[Any, str], backend: Any, *, tainted: bool = False,
     ) -> None:

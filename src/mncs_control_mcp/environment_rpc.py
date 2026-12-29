@@ -44,6 +44,18 @@ from .project_identity import (
     resolve_workspace_project_identity,
 )
 
+
+def _inspection_section(argv: list[str]) -> str | None:
+    """Recognize only the bridge's exact bounded, read-only selector."""
+    if (len(argv) in (3, 4) and argv[0] == "inspect"
+            and argv[3:] in ([], ["--compact"])
+            and argv[2] in ("--section=authority", "--section=bindings",
+                            "--section=workspace", "--section=readiness",
+                            "--section=events")):
+        return argv[2].partition("=")[2]
+    return None
+
+
 MAX_REQUEST_BYTES = 256 * 1024
 MAX_RESPONSE_BYTES = 2 * 1024 * 1024
 MAX_ARGUMENT_BYTES = 48 * 1024
@@ -1314,7 +1326,7 @@ class EnvironmentRPCServer:
                     # effects may reenter Control and never take this lock.
                     argv = request.get("argv")
                     discovery = (isinstance(argv, list) and bool(argv)
-                                 and argv[0] in ("context", "continuation", "capabilities")
+                                 and argv[0] in ("context", "continuation", "capabilities", "inspect")
                                  and request.get("protocol") != STRUCTURED_RPC_PROTOCOL)
                     scope = getattr(self.environment_service, "request_store_scope", nullcontext)
                     with self._discovery_lock if discovery else nullcontext(), scope():
@@ -6270,7 +6282,7 @@ class EnvironmentRPCServer:
                     }}
         # Project only the snapshot authorized above. Mutation, preflight and
         # lifecycle operations continue through the full owner interface.
-        if (command in {"context", "capabilities"} and isinstance(authorized_snapshot, dict)
+        if (command in {"context", "capabilities", "inspect"} and isinstance(authorized_snapshot, dict)
                 and authorized_snapshot.get("session_id") == session_id
                 and authorized_snapshot.get("authenticated_principal_id") == record.principal_id
                 and argv[:2] == [command, session_id]):
@@ -6281,14 +6293,16 @@ class EnvironmentRPCServer:
                     projected = page(argv[2:], authorized_snapshot)
                 except (ValueError, OSError, KeyError, subprocess.SubprocessError):
                     projected = None
-            if command == "context" and len(argv) == 2:
+            section = _inspection_section(argv)
+            if (command == "context" and len(argv) == 2) or section is not None:
                 service = self.environment_service
                 pkg = service._pkg()
                 store = service._store(pkg)
                 try:
                     session = pkg.sessions.Session(store, session_id,
                                                    _initial_snapshot=authorized_snapshot)
-                    projected = session.status()
+                    projected = (session.inspect(section=section) if section is not None
+                                 else session.status())
                 finally:
                     store.close()
             if isinstance(projected, dict):
@@ -6321,6 +6335,11 @@ class EnvironmentRPCServer:
                             "exit_code": 0, "stdout": text, "stderr": "",
                             "request_id": request_id, "principal_id": record.principal_id,
                         }}
+        # The isolated owner opens its own canonical Store. Authorization
+        # is complete. A subsequent audit must reacquire a current handle.
+        release = getattr(self.environment_service, "relinquish_store", None)
+        if callable(release):
+            release()
         cli_source = self.environment_service.environment_path
         rights_source = (
             getattr(self.environment_service, "rights_provenance_path", None)
