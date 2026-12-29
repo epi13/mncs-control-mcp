@@ -40,3 +40,8 @@ the native outstanding limit. Cancellation can withdraw queued work. Reconcile
 a dispatched mutation before retrying after a disconnect. Existing processes
 keep their loaded code until their owning client opens a new connection.
 Inspect bridge and owner memory separately and include both in capacity planning.
+
+The Fedora owner serializes context, continuation and capability discovery
+after peer and grant admission. It returns the lease before unlocking and
+before sending the reply. Provider invocation and slow socket reads remain
+outside this lock. Queue capacity is still governed by native limits.
