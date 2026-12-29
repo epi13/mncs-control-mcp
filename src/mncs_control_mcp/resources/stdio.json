@@ -1,0 +1,53 @@
+{
+  "latest": "2025-11-25",
+  "tool": {
+    "inputSchema": {
+      "properties": {
+        "arguments": {
+          "anyOf": [
+            {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Arguments"
+        },
+        "cwd": {
+          "default": "",
+          "title": "Cwd",
+          "type": "string"
+        },
+        "operation": {
+          "title": "Operation",
+          "type": "string"
+        },
+        "project": {
+          "title": "Project",
+          "type": "string"
+        }
+      },
+      "required": [
+        "project",
+        "operation"
+      ],
+      "title": "mncs_environmentArguments",
+      "type": "object"
+    },
+    "name": "mncs_environment",
+    "outputSchema": {
+      "additionalProperties": true,
+      "title": "mncs_environmentDictOutput",
+      "type": "object"
+    }
+  },
+  "versions": [
+    "2024-11-05",
+    "2025-03-26",
+    "2025-06-18",
+    "2025-11-25"
+  ]
+}

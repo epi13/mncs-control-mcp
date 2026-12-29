@@ -1609,4 +1609,7 @@ def main() -> None:
 
 
 if __name__ == "__main__":  # pragma: no cover - CLI entrypoint
-    main()
+    from .local_stdio import serve
+    from .residency import limits
+    serve(LocalEnvironmentMCP().invoke, _tool_description, _COMPLETION_GUIDANCE,
+          MAX_FRAME, limits()["outstanding"])

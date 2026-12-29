@@ -97,3 +97,40 @@ def test_native_recorded_page():
     assert page(["--summary","--offset=8"],snapshot)["bindings"] == []
     assert page(["--summary","--limit=0"],snapshot) is None
     assert page(["--summary","--preflight=x"],snapshot) is None
+
+
+def test_local_stdio_negotiation_and_bounds():
+    import sys
+    import json
+    import os
+    import subprocess
+    from pathlib import Path
+    from mncs_control_mcp import local_environment_mcp as local
+    root = str(Path(local.__file__).resolve().parents[1])
+    p = subprocess.Popen([sys.executable, "-B", "-m", "mncs_control_mcp.local_environment_mcp"],
+                         env={**os.environ, "PYTHONPATH": root}, stdin=subprocess.PIPE,
+                         stdout=subprocess.PIPE, text=True)
+    def send(method, key=None, **params):
+        q = dict(jsonrpc="2.0", method=method, params=params)
+        if key is not None:
+            q["id"] = key
+        p.stdin.write(json.dumps(q) + "\n")
+        p.stdin.flush()
+        if key is not None:
+            return json.loads(p.stdout.readline())
+    try:
+        assert send("tools/list",1)["error"]["code"] == -32600
+        init = send("initialize",2,capabilities={},protocolVersion="2025-06-18",
+                    clientInfo={"name":"test","version":"1"})
+        assert init["result"]["protocolVersion"] == "2025-06-18"
+        send("notifications/initialized")
+        assert send("tools/list",3)["result"]["tools"][0]["name"] == "mncs_environment"
+        assert send("tools/call",4,name="other",arguments={})["error"]["code"] == -32602
+        assert send("ping",5,oversized="x"*local.MAX_FRAME)["error"]["code"] == -32600
+        assert send("ping",6)["result"] == {}
+        value = send("tools/call",7,name="mncs_environment",
+                     arguments={"project":"example","operation":"complete","arguments":{}})
+        assert value["result"]["structuredContent"]["ok"] is False
+    finally:
+        p.stdin.close()
+        assert p.wait(timeout=15) == 0
