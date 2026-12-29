@@ -67,3 +67,42 @@ receipt regenerates the dependent and leaves unrelated views unchanged.
 The Environment ambience, binding_cache and workspace sources can each
 be watched as independent leaves. This gives saved-source declarations,
 without granting workspace mutation or replacing the session owner.
+
+### Resident saved-source projection
+
+Use the exact installed-control revision. Verify the packaged observation
+and its two imports against the native checkout and the two revisions in
+installed-compatibility.yml. Keep the service's existing declaration watches.
+Compile once in an operator-owned private staging directory. With resources
+as the working directory, use the selected Gen-10 toolchain as follows.
+
+```bash
+MNCS_LIBRARY_PATH="$PWD/library" mncs-gen10 compile "$PWD/observation.mncs" \
+  --emit backend --target mncs-research-bytecode --output-dir "$stage" --quiet
+jq -e '.status=="PASS"' "$stage/backend.json"
+sha256sum "$stage/backend.json" "$runtime"
+```
+
+Compare the backend bytes_sha256 with a separate Gen-10 call on these
+sources and verify both accepted and refused inputs. Install backend.json
+as a private read-only input outside the repository. Use absolute paths for
+MNCS_CONTROL_VIEW_ARTIFACT and MNCS_CONTROL_VIEW_RUNTIME. Bind their
+whole-file SHA-256 digests in MNCS_CONTROL_VIEW_SHA256 and
+MNCS_CONTROL_VIEW_RUNTIME_SHA256. Set MNCS_CONTROL_VIEW_SOURCE to the
+hex output of observation._view_identity on the resolved packaged resources
+directory. No client selects any of these values. Choose the embedding library
+already qualified for Store when its digest matches the Gen-10 runtime.
+Pin the operator's Store root, Language root, MNCS_BIN and MNCS_EMBED_LIB to
+the exact session toolchain for reuse of explicitly bound claims reads.
+
+Admission is lazy. Confirm residency.view.resident and an increasing project
+counter after authenticated context. Confirm claim_read on exact repository
+pages and capability_page on bounded summaries. Changed inputs refuse reuse.
+After a toolchain change, rebuild and qualify a new pair before reactivation.
+The compiler still supplies declaration inventories. This VM covers the
+saved-file projections, page boundaries and read admission only. Editor
+overlays and general workspace event delivery still need an owner.
+
+Keep the prior wheel and private recovery socket until an independent client
+has continued the same session after restart. Roll back the activation file
+and wheel together. Preserve the socket's durable replay state throughout.
