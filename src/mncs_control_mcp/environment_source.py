@@ -9,7 +9,6 @@ matching Git identity and a revision contained in local ``main`` are eligible.
 
 from __future__ import annotations
 
-import fcntl
 import json
 import os
 import re
@@ -478,6 +477,18 @@ def _pending_state_path(state_path: Path) -> Path:
 
 @contextmanager
 def _state_lock(state_path: Path):
+    # Read-only client transports can run without Unix activation primitives.
+    # Never fall back to an unlocked or symlink-following publication.
+    try:
+        import fcntl
+    except ImportError as exc:
+        raise ControlError(
+            ENVIRONMENT_UNAVAILABLE, "Environment activation requires Unix file locking"
+        ) from exc
+    if not hasattr(os, "O_NOFOLLOW") or not hasattr(os, "getuid"):
+        raise ControlError(
+            ENVIRONMENT_UNAVAILABLE, "Environment activation requires private Unix files"
+        )
     lock_path = state_path.with_name(state_path.name + ".lock")
     try:
         lock_path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)

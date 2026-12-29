@@ -175,3 +175,14 @@ def test_authorized_section_transport_has_no_extra_options():
     for request in ([], ["inspect", "session"], ["inspect", "session", "--section=unknown"],
                     ["invoke", "session", "--section=authority"]):
         assert _inspection_section(request) is None
+
+
+def test_missing_activation_lock_fails_before_open(tmp_path, monkeypatch):
+    import sys
+    from mncs_control_mcp.environment_source import _state_lock
+
+    monkeypatch.setitem(sys.modules, "fcntl", None)
+    with pytest.raises(ControlError, match="requires Unix file locking"):
+        with _state_lock(tmp_path / "state"):
+            pytest.fail("unlocked activation")
+    assert not list(tmp_path.iterdir())
