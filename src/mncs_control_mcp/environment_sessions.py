@@ -30,7 +30,7 @@ from datetime import UTC, datetime
 from pathlib import Path, PurePosixPath
 from typing import Any
 
-from .residency import Window, limits
+from .residency import BurstLease, Window, limits
 from .config import ControlConfig
 from .environment_source import (
     environment_source_state_path,
@@ -412,6 +412,7 @@ class EnvironmentService:
         self._closed = False
         self._snapshot_meta_lock = threading.Lock()
         self._limits = limits()
+        self._burst = BurstLease(self._limits["burst_ms"], self._close_store_quietly)
         half = self._limits["metadata_bytes"] // 2
         self._snapshot_meta_cache = Window(half, _SNAPSHOT_META_CACHE_MAX)
         self._scope_grant_meta_cache = Window(half, _SCOPE_GRANT_META_CACHE_MAX)
@@ -483,13 +484,18 @@ class EnvironmentService:
         if hasattr(local, "lease"):
             raise RuntimeError("nested Environment request scope")
         local.lease = None
+        clean = False
         try:
             yield
+            clean = True
         finally:
             lease = local.lease
             del local.lease
             if lease is not None:
-                self._close_store_quietly(lease[1])
+                if clean:
+                    self._burst.put(*lease)
+                else:
+                    self._close_store_quietly(lease[1])
 
     def _release_pooled_store(
         self, pool_key: tuple[Any, str], backend: Any, *, tainted: bool = False,
@@ -522,6 +528,7 @@ class EnvironmentService:
             pooled = list(self._store_pool)
             self._store_pool.clear()
             self._store_pool_key = None
+        self._burst.close()
         for backend in pooled:
             self._close_store_quietly(backend)
         with self._snapshot_meta_lock:
@@ -560,6 +567,18 @@ class EnvironmentService:
                     backend = lease[1]
                 else:
                     stale.append(lease[1])
+            if backend is None and hasattr(self._request_store, "lease"):
+                backend = self._burst.take(pool_key)
+                if backend is not None:
+                    raw = backend.backend._store
+                    try:
+                        valid = not raw._closed and os.path.samestat(
+                            os.fstat(raw._lifetime_lock_fd), (raw.path / "meta").lstat())
+                    except (AttributeError, OSError, TypeError, ValueError):
+                        valid = False
+                    if not valid:
+                        stale.append(backend)
+                        backend = None
             for old in stale:
                 self._close_store_quietly(old)
             if key_changed:

@@ -1,0 +1,176 @@
+mncs 0.19;
+
+// Canonical MNCS-native Environment ambience: readiness classification,
+// bounded entry-context compaction, projection freshness, and Doctor
+// remediation delta tracking.
+//
+// Consolidates `readiness_summary_v1.mncs`, `context_budget_plan_v1.mncs`,
+// `doctor_repair_delta_v1.mncs`, and `update_capsule_classification_v1.mncs`
+// into pure MNCS 0.19 with zero Python orchestration glue.
+module mncs.environment.ambience.v1;
+
+// Readiness status codes:
+// 0 = ready
+// 1 = degraded
+// 2 = blocked
+
+// Provider/service status codes:
+// 0 = available / ready
+// 1 = unavailable
+// 2 = unknown
+
+record ReadinessInput {
+    available_count: u64,
+    unavailable_count: u64,
+    unknown_count: u64,
+    required_unavailable_count: u64,
+    required_unknown_count: u64,
+    workspace_scan_complete: bool
+}
+
+record ReadinessDecision {
+    status: u64,
+    blocking_count: u64,
+    needs_reconcile: bool
+}
+
+record ContextBlock {
+    expanded_bytes: u64,
+    full_handle_bytes: u64,
+    minimal_handle_bytes: u64,
+    attention_count: u64,
+    degraded: bool
+}
+
+// Compaction modes: 0=expanded, 1=full_handle, 2=minimal_handle
+record ContextBudgetPlan {
+    valid: bool,
+    modes: [u64; 7],
+    block_count: u64,
+    final_total_bytes: u64
+}
+
+record ProjectionFreshness {
+    epoch: u64,
+    current_count: u64,
+    pending_count: u64,
+    stale_count: u64,
+    invalid_count: u64,
+    reconcile_required: bool
+}
+
+fn classify_readiness(inp: ReadinessInput) -> (result: ReadinessDecision) {
+    let scan_block: u64 = select(inp.workspace_scan_complete, 0, 1);
+    let blockers: u64 = inp.required_unavailable_count +% inp.required_unknown_count +% scan_block;
+    if blockers > 0 {
+        return ReadinessDecision { status: 2, blocking_count: blockers, needs_reconcile: true };
+    }
+    let degraded: bool = inp.unavailable_count > 0 || inp.unknown_count > 0;
+    return ReadinessDecision {
+        status: select(degraded, 1, 0),
+        blocking_count: 0,
+        needs_reconcile: degraded
+    };
+}
+
+fn select_block_mode(
+    blk: ContextBlock,
+    total_bytes: u64,
+    healthy_limit: u64,
+    degraded_limit: u64,
+    total_limit: u64,
+    attention_limit: u64
+) -> (result: u64) {
+    let layer_limit: u64 = select(blk.degraded, degraded_limit, healthy_limit);
+    let needs_compact: bool = blk.expanded_bytes > layer_limit
+        || blk.attention_count > attention_limit
+        || total_bytes > total_limit;
+    if !needs_compact { return 0; }
+    if blk.full_handle_bytes <= layer_limit { return 1; }
+    return 2;
+}
+
+fn block_planned_bytes(blk: ContextBlock, mode: u64) -> (result: u64) {
+    return select(mode == 0, blk.expanded_bytes, select(mode == 1, blk.full_handle_bytes, blk.minimal_handle_bytes));
+}
+
+fn plan_context_budget(
+    blocks: [ContextBlock; up_to 7],
+    healthy_limit: u64,
+    degraded_limit: u64,
+    total_limit: u64,
+    attention_limit: u64
+) -> (result: ContextBudgetPlan) {
+    let limits_ok: bool = healthy_limit >= 512 && healthy_limit <= 16384
+        && degraded_limit >= healthy_limit && degraded_limit <= 16384
+        && total_limit >= 4096 && total_limit <= 16384
+        && attention_limit <= 8;
+    if !limits_ok {
+        return ContextBudgetPlan { valid: false, modes: [0; 7], block_count: 0, final_total_bytes: 0 };
+    }
+    // Apply mandatory per-layer and attention limits before deciding whether
+    // aggregate pressure justifies hiding any otherwise useful detail.
+    iterate i over blocks carrying base: ContextBudgetPlan = ContextBudgetPlan {
+        valid: true, modes: [0; 7], block_count: blocks.len, final_total_bytes: 0
+    } {
+        let b: ContextBlock = blocks[i];
+        let m: u64 = select_block_mode(b, 0, healthy_limit, degraded_limit, total_limit, attention_limit);
+        let size: u64 = block_planned_bytes(b, m);
+        let fits: bool = size <= select(b.degraded, degraded_limit, healthy_limit);
+        next base = ContextBudgetPlan { ..base,
+            valid: base.valid && fits,
+            modes: replace(base.modes, i, m),
+            final_total_bytes: base.final_total_bytes + select(fits, size, 0)
+        };
+    }
+    if !base.valid { return base; }
+    let full: ContextBudgetPlan = reduce_context(blocks, base, total_limit, 1);
+    let compact: ContextBudgetPlan = reduce_context(blocks, full, total_limit, 2);
+    return ContextBudgetPlan { ..compact, valid: compact.final_total_bytes <= total_limit };
+}
+
+// Preserve input order and stop reducing as soon as the packet fits.
+// A handle must actually save bytes to justify another retrieval.
+fn reduce_context(blocks: [ContextBlock; up_to 7], plan: ContextBudgetPlan,
+    limit: u64, mode: u64) -> (result: ContextBudgetPlan) {
+    iterate i over blocks carrying state: ContextBudgetPlan = plan {
+        let old: u64 = block_planned_bytes(blocks[i], state.modes[i]);
+        let size: u64 = block_planned_bytes(blocks[i], mode);
+        let use_handle: bool = state.final_total_bytes > limit && state.modes[i] < mode && size < old;
+        let chosen: u64 = select(use_handle, mode, state.modes[i]);
+        next state = ContextBudgetPlan { ..state,
+            modes: replace(state.modes, i, chosen),
+            final_total_bytes: state.final_total_bytes - old + select(use_handle, size, old)
+        };
+    }
+    return state;
+}
+
+// Compute projection freshness after an observed repository change event.
+fn evaluate_projections(
+    prev_epoch: u64,
+    current_count: u64,
+    pending_count: u64,
+    invalid_count: u64,
+    repo_changed: bool
+) -> (result: ProjectionFreshness) {
+    let next_epoch: u64 = select(repo_changed, prev_epoch +% 1, prev_epoch);
+    let stale: u64 = select(repo_changed, current_count, 0);
+    let next_curr: u64 = select(repo_changed, 0, current_count);
+    let needs_rec: bool = stale > 0 || pending_count > 0 || invalid_count > 0;
+    return ProjectionFreshness {
+        epoch: next_epoch,
+        current_count: next_curr,
+        pending_count: pending_count,
+        stale_count: stale,
+        invalid_count: invalid_count,
+        reconcile_required: needs_rec
+    };
+}
+
+// Only available bindings participate. Stable ties preserve the inventory's
+// canonical order and distinct binding identities. These ranks affect display
+// only. Neither project ownership nor a high rank grants invocation authority.
+fn capability_display_rank(writable_provider: bool, project_verification: bool) -> (result: u64) {
+    return select(writable_provider, select(project_verification, 0, 1), 2);
+}

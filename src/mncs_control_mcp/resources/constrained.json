@@ -1,12 +1,24 @@
 {
   "call": {
-    "artifact_identity": "mncs:compiler:backend-artifact:dce22484881d9203fb958585ec099a68f6b968043579a7d9de0465311af72c2d",
-    "artifact_sha256": "401cbb0724224d9bf6d9ab121b1958d847b085b265cf20a902e21999b319d88c",
+    "artifact_identity": "mncs:compiler:backend-artifact:68b51eb905557aecb9b6dbb9ef9c1e2ee653b5fbe7c1faf40155fa1337a6ec20",
+    "artifact_sha256": "b6f107708ce61389386794eb2c46d2c6aadc9b37eeb639e5342577dfe260ba03",
     "backend": "mncs-research-bytecode",
     "returned": [
       {
         "record": {
           "fields": [
+            [
+              "burst_ms",
+              {
+                "integer": {
+                  "type": {
+                    "bits": 64,
+                    "signed": false
+                  },
+                  "value": 0
+                }
+              }
+            ],
             [
               "idle_index_bytes",
               {
@@ -69,15 +81,15 @@
             ]
           ],
           "name": "Limits",
-          "type_identity": "mncs:0.2:record-type:mncs.control.residency.v1::Limits::idle_index_bytes%3Au64%3Bmetadata_bytes%3Au64%3Boutstanding%3Au64%3Bresponse_bytes%3Au64%3Bresponses%3Au64%3B"
+          "type_identity": "mncs:0.2:record-type:mncs.control.residency.v1::Limits::burst_ms%3Au64%3Bidle_index_bytes%3Au64%3Bmetadata_bytes%3Au64%3Boutstanding%3Au64%3Bresponse_bytes%3Au64%3Bresponses%3Au64%3B"
         }
       }
     ],
     "reused_session": true,
     "status": "returned",
-    "steps": 17
+    "steps": 20
   },
-  "canonical_arguments_sha256": "3133162127ffc3d1e555c32ec34700875f3904575f038f7fdd00731ef820829b",
+  "canonical_arguments_sha256": "b895b1e7e6624a68acd7e5877bc0923dbec7e7b505469b2304e0e8178051a02a",
   "function": "limits",
   "module": "mncs.control.residency.v1",
   "schema_version": "mncs.application-call/1",

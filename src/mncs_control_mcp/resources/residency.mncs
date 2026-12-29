@@ -8,6 +8,7 @@ record Limits {
     response_bytes: u64,
     metadata_bytes: u64,
     idle_index_bytes: u64,
+    burst_ms: u64,
     outstanding: u64
 }
 
@@ -18,6 +19,7 @@ fn limits(memory_mib: u64) -> (result: Limits) {
         response_bytes: select(small, 2097152, 8388608),
         metadata_bytes: select(small, 262144, 1048576),
         idle_index_bytes: 0,
+        burst_ms: select(small, 0, 3500),
         outstanding: select(small, 2, 8)
     };
 }

@@ -6261,6 +6261,38 @@ class EnvironmentRPCServer:
                         "stderr": "",
                         "exit_code": 0,
                     }}
+        # Project only the snapshot authorized above. Mutation, preflight and
+        # lifecycle operations continue through the full owner interface.
+        if (command in {"context", "capabilities"} and isinstance(authorized_snapshot, dict)
+                and authorized_snapshot.get("session_id") == session_id
+                and authorized_snapshot.get("authenticated_principal_id") == record.principal_id
+                and argv[:2] == [command, session_id]):
+            from .observation import attach, page
+            projected = None
+            if command == "capabilities" and argv[2:3] == ["--summary"]:
+                try:
+                    projected = page(argv[2:], authorized_snapshot)
+                except (ValueError, OSError, KeyError, subprocess.SubprocessError):
+                    projected = None
+            if command == "context" and len(argv) == 2:
+                service = self.environment_service
+                pkg = service._pkg()
+                store = service._store(pkg)
+                try:
+                    session = pkg.sessions.Session(store, session_id,
+                                                   _initial_snapshot=authorized_snapshot)
+                    projected = session.status()
+                finally:
+                    store.close()
+            if isinstance(projected, dict):
+                wire = json.dumps(projected, ensure_ascii=False, sort_keys=True, default=str)
+                if len(wire.encode()) <= MAX_RESPONSE_BYTES // 2:
+                    if command == "context":
+                        wire = attach(wire, cwd, session_id, MAX_RESPONSE_BYTES // 2)
+                    return {"ok": True, "result": {
+                        "exit_code": 0, "stdout": wire, "stderr": "",
+                        "request_id": request_id, "principal_id": record.principal_id,
+                    }}
         # A single recorded binding query can use this request's canonical
         # snapshot. Do not cache permission decisions or handle preflight here.
         # The outer dispatcher still records the authenticated read activity.
@@ -6369,6 +6401,11 @@ class EnvironmentRPCServer:
                         and diagnostic.get("publication_completed") is False):
                     preparation["retry"] = {**verify, "operation": "prepare_checkout"}
             stdout = json.dumps(preparation, sort_keys=True)
+        if (command == "context" and completed.returncode == 0
+                and isinstance(authorized_snapshot, dict)
+                and authorized_snapshot.get("authenticated_principal_id") == record.principal_id):
+            from .observation import attach
+            stdout = attach(stdout, cwd, session_id, output_limit)
         if command == "accept" and completed.returncode == 0:
             if not isinstance(session_id, str):
                 raise ControlError(

@@ -1045,7 +1045,7 @@ class LocalEnvironmentMCP:
         keys = (
             "schema_version", "session_id", "lifecycle", "environment_id",
             "work_intent", "workspace_root", "persistence", "toolchain",
-            "writable_repositories", "protected_repositories", "development_entry",
+            "writable_repositories", "protected_repositories", "development_entry", "language_observations",
             "configuration", "observation", "consumer_id", "continuation",
             "actions", "next_commands", "project_count", "projects_truncated",
         )

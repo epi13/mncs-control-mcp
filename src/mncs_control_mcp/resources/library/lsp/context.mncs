@@ -1,0 +1,51 @@
+mncs 0.19;
+module mncs.lsp.context.v1;
+
+// Caller supplies validated snapshots. Zero means unavailable. A stale
+// snapshot may be shown for orientation but cannot authorize a path.
+record Context {
+    repository: [byte; 32],
+    language: [byte; 32],
+    commons: [byte; 32],
+    inventory: [byte; 32],
+    current: bool,
+    identities_complete: bool,
+    ordinary: bool,
+    migration_only: bool,
+    reference_only: bool
+}
+
+fn project(repository: [byte; 32], language: [byte; 32], commons: [byte; 32],
+    inventory: [byte; 32], current: bool, lifecycle: u64) -> (result: Context) {
+    let absent: [byte; 32] = [0; 32];
+    let known: bool = current && repository != absent && language != absent
+        && commons != absent && inventory != absent;
+    return Context {
+        repository: repository, language: language, commons: commons,
+        inventory: inventory, current: current, identities_complete: known,
+        ordinary: known && lifecycle == 1,
+        migration_only: known && lifecycle == 2,
+        reference_only: known && lifecycle == 3
+    };
+}
+
+// A compiler declaration view is independently reusable only for the exact
+// source and input closure observed by its consumer. Zero denotes unknown.
+record Observation {
+    complete: bool,
+    changed: bool,
+    usable: bool,
+    shown: u64,
+    omitted: u64
+}
+
+fn observation(source: [byte;32], view: [byte;32], inputs: [byte;32],
+    prior_inputs: [byte;32], valid: bool, count: u64) -> (result: Observation) {
+    let none: [byte;32] = [0;32];
+    let complete: bool = source != none && view != none && inputs != none && prior_inputs != none;
+    let changed: bool = complete && (source != view || inputs != prior_inputs);
+    let usable: bool = complete && !changed && valid;
+    let shown: u64 = select(usable, select(count > 8, 8, count), 0);
+    return Observation { complete: complete, changed: changed, usable: usable,
+        shown: shown, omitted: count -% shown };
+}

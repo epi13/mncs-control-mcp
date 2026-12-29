@@ -9,6 +9,8 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
+import time
 from collections import OrderedDict
 from pathlib import Path
 
@@ -43,10 +45,10 @@ def limits():
         raise RuntimeError("Control residency admission failed")
     result = {k: v["integer"]["value"] for k, v in call["returned"][0]["record"]["fields"]}
     if set(result) != {"responses", "response_bytes", "metadata_bytes",
-                        "idle_index_bytes", "outstanding"} or any(
+                        "idle_index_bytes", "burst_ms", "outstanding"} or any(
             type(v) is not int or v < 0 for v in result.values()):
         raise RuntimeError("Invalid Control residency limits")
-    if any(v == 0 for k, v in result.items() if k != "idle_index_bytes"):
+    if any(v == 0 for k, v in result.items() if k not in {"idle_index_bytes", "burst_ms"}):
         raise RuntimeError("empty Control residency limit")
     return dict(result, mode=mode, artifact=call["artifact_sha256"])
 
@@ -167,3 +169,56 @@ def _publish_marker(path, binding):
             os.fsync(fd)
         finally:
             os.close(fd)
+
+
+class BurstLease:
+    """One exclusive handoff slot. No continuously running expiry sweep."""
+
+    def __init__(self, milliseconds, dispose):
+        self.duration = milliseconds / 1000
+        self.dispose = dispose
+        self.lock = threading.Lock()
+        self.slot = None
+        self.closed = False
+
+    def put(self, key, value):
+        with self.lock:
+            if not self.closed and self.duration and self.slot is None:
+                token = object()
+                timer = threading.Timer(self.duration, self._expire, (token,))
+                timer.daemon = True
+                self.slot = (token, time.monotonic() + self.duration, timer, key, value)
+                try:
+                    timer.start()
+                    return
+                except RuntimeError:
+                    self.slot = None
+        self.dispose(value)
+
+    def _expire(self, token):
+        with self.lock:
+            if self.slot is None or self.slot[0] is not token:
+                return
+            value = self.slot[-1]
+            self.slot = None
+        self.dispose(value)
+
+    def take(self, key):
+        with self.lock:
+            if self.slot is None:
+                return None
+            _, deadline, timer, prior, value = self.slot
+            self.slot = None
+            timer.cancel()
+        if key == prior and time.monotonic() < deadline:
+            return value
+        self.dispose(value)
+        return None
+
+    def close(self):
+        with self.lock:
+            self.closed = True
+            slot, self.slot = self.slot, None
+        if slot is not None:
+            slot[2].cancel()
+            self.dispose(slot[-1])
