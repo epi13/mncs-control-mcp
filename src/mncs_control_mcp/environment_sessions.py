@@ -517,6 +517,16 @@ class EnvironmentService:
         if tainted or getattr(raw_store, "_closed", False):
             self._close_store_quietly(backend)
             return
+        retired = getattr(getattr(backend, "backend", None), "_promotion_owner", None)
+        release = getattr(raw_store, "release_companion_reader", None)
+        if retired is not None and callable(release):
+            # The last borrower returned. Environment retains the original
+            # handle for VM lifetime only. Discard its superseded directory.
+            try:
+                release(retired)
+            except Exception:
+                self._close_store_quietly(backend)
+                return
         if raw_store is not None and not self._limits["idle_index_bytes"]:
             if not self._closed and getattr(self._request_store, "lease", False) is None:
                 self._request_store.lease = (pool_key, backend)

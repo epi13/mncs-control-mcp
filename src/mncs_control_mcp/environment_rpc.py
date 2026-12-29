@@ -6296,12 +6296,19 @@ class EnvironmentRPCServer:
                     }}
         # Project only the snapshot authorized above. Mutation, preflight and
         # lifecycle operations continue through the full owner interface.
-        if (command in {"context", "capabilities", "inspect"} and isinstance(authorized_snapshot, dict)
+        if (command in {"context", "capabilities", "inspect", "claims"} and isinstance(authorized_snapshot, dict)
                 and authorized_snapshot.get("session_id") == session_id
                 and authorized_snapshot.get("authenticated_principal_id") == record.principal_id
                 and argv[:2] == [command, session_id]):
-            from .observation import attach, page
+            from .observation import attach, claim_page, page
             projected = None
+            if command == "claims":
+                try:
+                    projected = claim_page(self.environment_service, argv)
+                except (AttributeError, ImportError, KeyError, OSError, TypeError,
+                        ValueError, subprocess.SubprocessError, SystemExit):
+                    # Only a strictly read-only frame can enter this adapter.
+                    projected = None
             if command == "capabilities" and argv[2:3] == ["--summary"]:
                 try:
                     projected = page(argv[2:], authorized_snapshot)

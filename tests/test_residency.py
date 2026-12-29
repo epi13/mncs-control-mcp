@@ -262,3 +262,56 @@ def test_installed_parent_alias_resolves_before_package_validation(monkeypatch):
     import tempfile
     with tempfile.TemporaryDirectory() as tmp, pytest.raises(RuntimeError, match="canonical inputs"):
         obs._native(Path(tmp), "capability_page", [])
+
+
+def test_only_exact_claim_read_can_borrow():
+    from mncs_control_mcp.observation import claim_selector, claim_page
+
+    argv = ["claims", "ses_1234567890abcdef", "--repository", "mncs-store",
+            "--offset", "0", "--limit", "2"]
+    assert claim_selector(argv) == (0, 2)
+    for bad in [argv[:-1], argv + ["--history"], argv + ["--release-claim=a"],
+                argv[:3] + ["--release"] + argv[4:], argv[:4] + ["--acquire", "x"],
+                argv[:-1] + ["-1"], argv[:-1] + ["1000"], argv[:1] + ["--help"] + argv[2:]]:
+        assert claim_selector(bad) is None
+        assert claim_page(None, bad) is None
+
+
+def test_provider_must_match_active_read_handle(monkeypatch):
+    from types import SimpleNamespace as N
+    from pathlib import Path
+    from mncs_control_mcp.observation import _same_provider
+
+    class Reader:
+        read_only = True
+        _closed = False
+        session = N(_selection={"root": "/one"})
+
+    selected = {"python_package": str(Path(__file__).resolve().parents[1]),
+                "runtime_environment": {"root": "/one"}}
+    pkg = N(session_store=N(_session_store_provider=lambda *_: selected))
+    store = N(backend=N(_store=Reader()))
+    service = N(state_dir="test")
+    assert _same_provider(pkg, service, "session", store)
+    selected["runtime_environment"] = {"root": "/other"}
+    assert not _same_provider(pkg, service, "session", store)
+    selected["runtime_environment"] = {"root": "/one"}
+    selected["python_package"] += "-other"
+    assert not _same_provider(pkg, service, "session", store)
+    store.backend._store.read_only = False
+    assert not _same_provider(pkg, service, "session", store)
+
+
+def test_promoted_read_needs_original_live_vm():
+    from types import SimpleNamespace as N
+    from mncs_control_mcp.observation import _same_provider
+    pkg = N(session_store=N(_session_store_provider=lambda *_: None))
+    vm = object()
+    reader = N(read_only=True, _closed=False, path="/a", session=vm)
+    writer = N(read_only=False, _closed=False, path="/a", session=vm)
+    store = N(backend=N(_store=writer, _promotion_owner=reader))
+    assert _same_provider(pkg, N(state_dir="test"), "session", store)
+    reader.session = object()
+    assert not _same_provider(pkg, N(state_dir="test"), "session", store)
+    reader.session, reader._closed = vm, True
+    assert not _same_provider(pkg, N(state_dir="test"), "session", store)

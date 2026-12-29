@@ -191,3 +191,101 @@ def page(argv, snapshot):
                 binding_count=len(bindings), offset=offset,
                 next_offset=decision["end"] if decision["more"] else None,
                 detail="capabilities SESSION --capability ID; --preflight ID for effect and claim requirements")
+
+
+def claim_selector(argv):
+    """Only the exact read frame emitted by the local SDK. No CLI abbreviations."""
+    import re
+
+    if (not isinstance(argv, list) or len(argv) != 8
+            or not all(isinstance(arg, str) for arg in argv)
+            or argv[::2] != ["claims", "--repository", "--offset", "--limit"]
+            or not re.fullmatch(r"ses_[0-9a-f]{16}", argv[1])
+            or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,119}", argv[3])
+            or not re.fullmatch(r"[0-9]{1,10}", argv[5])
+            or not re.fullmatch(r"[0-9]{1,3}", argv[7])):
+        return None
+    return int(argv[5]), int(argv[7])
+
+
+def _same_provider(pkg, service, session_id, store):
+    selected = pkg.session_store._session_store_provider(service.state_dir, session_id)
+    raw = store.backend._store
+    if raw._closed:
+        return False
+    if not raw.read_only:
+        original = getattr(store.backend, "_promotion_owner", None)
+        if (original is None or original._closed or not original.read_only
+                or original.path != raw.path or original.session is not raw.session):
+            return False
+    if selected is None:
+        return True
+    import inspect
+
+    package = Path(inspect.getfile(type(raw))).resolve(strict=True).parents[1]
+    return (str(package) == selected["python_package"]
+            and raw.session._selection == selected.get("runtime_environment"))
+
+
+def claim_page(service, argv):
+    """Provide per-call I/O to the installed Environment's exact read handler.
+
+    Keep the original parser, history handling, owner liveness and pagination.
+    No changes to shared module globals, stdout, environment or working directory.
+    Other provider releases keep their existing isolated CLI.
+    """
+    import importlib.util
+
+    selector = claim_selector(argv)
+    if selector is None:
+        return None
+    pkg = service._pkg()
+    path = Path(pkg.__file__).resolve(strict=True).with_name("cli.py")
+    if hashlib.sha256(_read(path, 524288)).hexdigest() != (
+            "4c83eee72dbaf3f988f481466c6cf8443c650d24cfc3aa79251d18151c570ac3"):
+        return None
+    store = service._store(pkg)
+    try:
+        same = _same_provider(pkg, service, argv[1], store)
+        with tempfile.TemporaryDirectory(prefix="mncs-claim-") as tmp:
+            decision, _ = _native(Path(tmp), "claim_read", [
+                {"boolean": {"value": same}},
+                *({"integer": {"value": n}} for n in selector),
+            ])
+        if not same or decision["reuse"] is not True:
+            return None
+        spec = importlib.util.spec_from_file_location("mncs_env._claim_reader", path)
+        owner = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(owner)
+        args = owner.build_parser().parse_args(
+            ["--state-dir", str(service.state_dir), "--persistence", "store", *argv])
+        if args.func is not owner.cmd_claims or args.session != argv[1]:
+            return None
+        response = []
+
+        def opened(state, backend, *, session_id):
+            if Path(state) != service.state_dir or backend != "store" or session_id != argv[1]:
+                raise ValueError("Environment changed its Store selection")
+            # An audit append may already have promoted this lease. Export
+            # only the read methods used by the pinned owner projection.
+            from types import SimpleNamespace
+            return SimpleNamespace(read_claims=store.read_claims,
+                                   load_snapshot=store.load_snapshot,
+                                   read_event_page=store.read_event_page,
+                                   read_event_tail=store.read_event_tail)
+
+        owner.open_store = opened
+        owner.out = response.append
+        owner.fail = lambda *args, **kwargs: 1
+        try:
+            code = owner.cmd_claims(args)
+        finally:
+            del owner.open_store, owner.out, owner.fail
+        if code or len(response) != 1:
+            return None
+        wire = json.dumps(response[0], ensure_ascii=False, indent=2, sort_keys=True)
+        if len(wire.encode()) > decision["max_bytes"]:
+            return None
+        return response[0]
+    finally:
+        store.close()
