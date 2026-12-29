@@ -367,3 +367,20 @@ def test_view_rejects_unqualified_bytes_before_runtime_load(tmp_path, monkeypatc
     monkeypatch.setattr(module, "_read", lambda path, limit: b"other")
     with pytest.raises(ValueError, match="unqualified observation"):
         module._ViewVM(tmp_path, tmp_path, "wrong")
+
+
+def test_claim_read_joins_discovery_handoff_and_mutations_stay_isolated():
+    import threading
+    from mncs_control_mcp.environment_rpc import EnvironmentRPCServer
+
+    server = object.__new__(EnvironmentRPCServer)
+    server._publication_lane = threading.Lock()
+    server._discovery_lock = threading.Lock()
+    page = ["claims", "ses_1234567890abcdef", "--repository", "mncs-store",
+            "--offset", "0", "--limit", "2"]
+    with server._request_lane({"argv": page}):
+        assert server._request_lane({"argv": ["context", page[1]]}).locked()
+        assert not server._publication_lane.locked()
+        for extra in ("--acquire", "--release", "--release-claim", "--transfer-to"):
+            assert server._request_lane({"argv": page+[extra, "x"]}) is server._publication_lane
+    assert not server._discovery_lock.locked()

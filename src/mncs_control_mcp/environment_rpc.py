@@ -1300,6 +1300,13 @@ class EnvironmentRPCServer:
         if request.get("protocol") != STRUCTURED_RPC_PROTOCOL:
             argv = request.get("argv")
             if isinstance(argv, list) and argv:
+                if argv[0] == "claims":
+                    # A repository page is a discovery frame even though its
+                    # audit may promote the lease. Hand it back before letting
+                    # another discovery allocate a second reader and VM.
+                    from .observation import claim_selector
+                    if claim_selector(argv) is not None:
+                        return self._discovery_lock
                 if argv[0] in ("enter", "claims", "checkpoint", "complete"):
                     return self._publication_lane
                 if argv[0] in ("context", "continuation", "capabilities", "inspect"):
