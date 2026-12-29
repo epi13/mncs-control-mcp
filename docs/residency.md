@@ -45,3 +45,25 @@ The Fedora owner serializes context, continuation and capability discovery
 after peer and grant admission. It returns the lease before unlocking and
 before sending the reply. Provider invocation and slow socket reads remain
 outside this lock. Queue capacity is still governed by native limits.
+
+### Separate Environment owners
+
+The transport passes only exact section inspection arguments to the
+authenticated session's existing inspect method. It uses the same snapshot,
+principal and outer audit as context. Full inspection, mutations and
+preflight retain the provider CLI route. Before opening an isolated owner,
+Control relinquishes its idle request handle and the pending burst lease.
+An active borrower in another thread keeps its own lease. Audit reopens
+current state after the child returns. Never share a writable handle across
+processes. Observe the complete cgroup, including compiler and CLI processes,
+during entry, claims, inspection and checkpoint. The activation lock requires
+Unix ownership and no-follow file operations even when imported on Windows.
+
+For each configured direct dependency, add a PathChanged entry on the
+upstream compiler receipt to the dependent path unit. Use its existing
+systemd-escaped absolute path instance in %t/mncs-declarations-INSTANCE.current.json.
+Do not add a self-watch or a cycle. Confirm that replacing the upstream
+receipt regenerates the dependent and leaves unrelated views unchanged.
+The Environment ambience, binding_cache and workspace sources can each
+be watched as independent leaves. This gives saved-source declarations,
+without granting workspace mutation or replacing the session owner.
