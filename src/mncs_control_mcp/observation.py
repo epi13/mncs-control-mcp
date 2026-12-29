@@ -229,6 +229,111 @@ def _same_provider(pkg, service, session_id, store):
             and raw.session._selection == selected.get("runtime_environment"))
 
 
+def lifecycle_shape(argv):
+    """Recognize only the bounded SDK forms, never abbreviated CLI options."""
+    import re
+    if (not isinstance(argv, list) or len(argv) < 2
+            or not all(isinstance(x, str) and "\0" not in x for x in argv)
+            or not re.fullmatch(r"ses_[0-9a-f]{16}", argv[1])):
+        return None
+    tail = argv[2:]
+    if argv[0] == "checkpoint":
+        if tail[:1] == ["--progress"]:
+            if len(tail) < 2 or tail[1].startswith("-"):
+                return None
+            tail = tail[2:]
+        if tail and (tail[0] != "--remaining" or any(x.startswith("-") for x in tail[1:])):
+            return None
+        return 1
+    if (argv[0] == "complete" and len(tail) in (2, 4)
+            and tail[0] == "--outcome" and not tail[1].startswith("-")
+            and (len(tail) == 2 or (tail[2] == "--summary" and not tail[3].startswith("-")))):
+        return 2
+    return None
+
+
+def lifecycle_frame(service, argv, principal, request_id, snapshot, selected):
+    """Borrow the authorized lease only before dispatch. Never replay a mutation."""
+    import importlib.util
+    from types import SimpleNamespace
+    kind = lifecycle_shape(argv)
+    if (not kind or not os.environ.get("MNCS_CONTROL_VIEW_ARTIFACT")
+            or not isinstance(snapshot, dict) or not principal or not request_id
+            or snapshot.get("session_id") != argv[1] or selected != argv[1]
+            or snapshot.get("authenticated_principal_id") != principal):
+        return None
+    pkg = service._pkg()
+    path = Path(pkg.__file__).resolve(strict=True).with_name("cli.py")
+    if (hashlib.sha256(_read(path, 524288)).hexdigest() !=
+            "4c83eee72dbaf3f988f481466c6cf8443c650d24cfc3aa79251d18151c570ac3"
+            or hashlib.sha256(_read(path.with_name("sessions.py"), 1048576)).hexdigest() !=
+            "078d9ec2bf147ed340306f43057d09ac2d87579dc5cd02dcaa788a329c10784f"):
+        return None
+    store = service._store(pkg)
+    try:
+        same = _same_provider(pkg, service, argv[1], store)
+        root = Path(__file__).resolve(strict=True).with_name("resources")
+        admitted, _ = _resident(root, "lifecycle_lease", [
+            {"boolean": {"value": same}}, {"boolean": {"value": selected == argv[1]}},
+            {"boolean": {"value": snapshot.get("authenticated_principal_id") == principal}},
+            *({"integer": {"value": n}} for n in
+              (kind, len(argv), sum(len(x.encode()) for x in argv)))])
+        if not same or admitted["reuse"] is not True or admitted["operation"] != kind:
+            return None
+        # Load a request-local CLI namespace. Never modify process globals,
+        # cwd, sys.stdout, or the Environment modules used by other clients.
+        spec = importlib.util.spec_from_file_location("mncs_env._control_frame", path)
+        owner = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(owner)
+        if owner.sessions_module is not pkg.sessions:
+            return None
+        args = owner.build_parser().parse_args(
+            ["--state-dir", str(service.state_dir), "--persistence", "store", *argv])
+        if args.func is not (owner.cmd_checkpoint if kind == 1 else owner.cmd_complete) or args.session != argv[1]:
+            return None
+
+        class Bound:
+            @staticmethod
+            def open(**kw):
+                return pkg.sessions.Session.open(**kw, store=store)
+
+            @staticmethod
+            def resume(**kw):
+                if kw.pop("store", None) is not None:
+                    raise ValueError("unexpected Store override")
+                return pkg.sessions.Session.resume(**kw, store=store)
+
+        owner.sessions_module = SimpleNamespace(
+            Session=Bound, LifecycleError=pkg.sessions.LifecycleError,
+            CampaignStateConflict=pkg.sessions.CampaignStateConflict)
+        owner.os = SimpleNamespace(environ={"MNCS_ENV_AUTH_PRINCIPAL_ID": principal,
+                                            "MNCS_ENV_RPC_REQUEST_ID": request_id})
+        import io
+        out, err = io.StringIO(), io.StringIO()
+        owner.sys = SimpleNamespace(stderr=err)
+        def emit(*args, file=None, **kw):
+            print(*args, file=out if file is None else file, **kw)
+        owner.print = emit
+        # From this point an effect may be durable even if the reply fails.
+        # The outer RPC receipt owns reconciliation. No CLI fallback here.
+        try:
+            code = args.func(args)
+            if code:
+                store.close()
+                service.relinquish_store()
+            return code, out.getvalue(), err.getvalue()
+        except (Exception, SystemExit) as exc:
+            if not getattr(store, "_closed", False):
+                store.invalidate()
+            store.close()
+            service.relinquish_store()
+            from .errors import ControlError
+            raise ControlError("ENVIRONMENT_PUBLICATION_AMBIGUOUS",
+                               "Reconcile the original lifecycle request before retrying") from exc
+    finally:
+        store.close()
+
+
 def claim_page(service, argv):
     """Provide per-call I/O to the installed Environment's exact read handler.
 
@@ -314,7 +419,7 @@ class _ViewVM:
             raise ValueError("unqualified observation artifact")
         document = json.loads(raw)
         if document["status"] != "PASS" or not all(
-            name in document["exports"] for name in ("project", "claim_read", "capability_page")
+            name in document["exports"] for name in ("project", "claim_read", "capability_page", "lifecycle_lease")
         ):
             raise ValueError("missing native projection entry point")
         self.identity = document["bytes_sha256"]
@@ -344,7 +449,7 @@ class _ViewVM:
             self.handle = None
 
     def call(self, function, values):
-        if function not in ("project", "claim_read", "capability_page"):
+        if function not in ("project", "claim_read", "capability_page", "lifecycle_lease"):
             raise ValueError("unexpected projection")
         # Unlike the CLI the embedded ABI requires explicit integer widths.
         typed = [{"integer": {"type": {"bits": 64, "signed": False},

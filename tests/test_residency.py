@@ -384,3 +384,47 @@ def test_claim_read_joins_discovery_handoff_and_mutations_stay_isolated():
         for extra in ("--acquire", "--release", "--release-claim", "--transfer-to"):
             assert server._request_lane({"argv": page+[extra, "x"]}) is server._publication_lane
     assert not server._discovery_lock.locked()
+
+
+def test_exact_lifecycle_frames_exclude_ambiguous_options():
+    from mncs_control_mcp.observation import lifecycle_shape as shape
+    sid = "ses_1234567890abcdef"
+    cp = ["checkpoint", sid, "--progress", "ok", "--remaining", "a", "b"]
+    done = ["complete", sid, "--outcome", "completed", "--summary", "ok"]
+    assert shape(cp) == 1 and shape(cp[:2]) == 1
+    assert shape(done) == 2 and shape(done[:4]) == 2
+    for bad in (cp + ["--progress", "later"], done + ["--retry-pending"],
+                done[:2] + ["--out", "ok"], cp[:3], cp[:2] + ["--help"],
+                cp[:2] + ["--remaining", "--consumer", "x"], done[:2],
+                ["complete", "other", "--outcome", "ok"], done[:-1] + ["a\0b"]):
+        assert shape(bad) is None
+
+
+def test_lifecycle_handoff_excludes_both_readers_and_other_publications():
+    import threading
+    from mncs_control_mcp.environment_rpc import EnvironmentRPCServer
+    obj = object.__new__(EnvironmentRPCServer)
+    obj._publication_lane = threading.Lock()
+    obj._discovery_lock = threading.Lock()
+    sid = "ses_1234567890abcdef"
+    for frame in (["checkpoint", sid], ["complete", sid, "--outcome", "completed"]):
+        with obj._request_lane({"argv": frame}):
+            assert obj._request_lane({"argv": ["context", sid]}).locked()
+            assert obj._request_lane({"argv": ["enter"]}).locked()
+            with obj._request_lane({"argv": ["invoke", sid]}):
+                pass
+        assert not obj._discovery_lock.locked() and not obj._publication_lane.locked()
+
+
+def test_lifecycle_admission_requires_selected_authenticated_snapshot(monkeypatch):
+    from mncs_control_mcp.observation import lifecycle_frame
+    sid = "ses_1234567890abcdef"
+    frame = ["checkpoint", sid]
+    monkeypatch.setenv("MNCS_CONTROL_VIEW_ARTIFACT", "fixture")
+    snap = {"session_id": sid, "authenticated_principal_id": "principal"}
+    for selected, principal, request, snapshot in [
+        (None, "principal", "req_a", snap), (sid, "other", "req_a", snap),
+        (sid, "principal", "", snap), (sid, "principal", "req_a", {}),
+        (sid, "principal", "req_a", dict(snap, session_id="other")),
+    ]:
+        assert lifecycle_frame(None, frame, principal, request, snapshot, selected) is None

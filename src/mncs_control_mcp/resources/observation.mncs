@@ -41,3 +41,16 @@ fn claim_read(same_provider: bool, offset: u64, limit: u64) -> (result: ClaimRea
     let admitted: bool = same_provider && offset <= 2147483647 && limit > 0 && limit <= 128;
     return ClaimRead { reuse: admitted, max_bytes: select(admitted,49152,0) };
 }
+
+// Only an authenticated, selected owner may lend its writer to a bounded
+// checkpoint or completion. Request identity and replay stay with the RPC.
+record LifecycleLease { reuse: bool, operation: u64 }
+
+fn lifecycle_lease(same_provider: bool, selected: bool, authenticated: bool,
+    operation: u64, fields: u64, octets: u64) -> (result: LifecycleLease) {
+    let bounded: bool = (operation == 1 && fields >= 2 && fields <= 37) ||
+        (operation == 2 && fields >= 3 && fields <= 6);
+    let reuse: bool = same_provider && selected && authenticated && bounded &&
+        octets > 0 && octets <= 49152;
+    return LifecycleLease { reuse: reuse, operation: select(reuse,operation,0) };
+}

@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import errno
 import hashlib
-from contextlib import nullcontext
+from contextlib import contextmanager, nullcontext
 import json
 import logging
 import os
@@ -1291,6 +1291,13 @@ class EnvironmentRPCServer:
             os.environ.pop(variable, None)
         return successful_checkpoint
 
+    @contextmanager
+    def _lifecycle_lane(self):
+        # No grant/session locks have been taken. These bounded owner
+        # callbacks cannot invoke a provider. Always acquire in this order.
+        with self._publication_lane, self._discovery_lock:
+            yield
+
     def _request_lane(self, request):
         """Serialize Store-owning CLI frames without holding a grant/session lock.
 
@@ -1300,6 +1307,10 @@ class EnvironmentRPCServer:
         if request.get("protocol") != STRUCTURED_RPC_PROTOCOL:
             argv = request.get("argv")
             if isinstance(argv, list) and argv:
+                if argv[0] in ("checkpoint", "complete"):
+                    from .observation import lifecycle_shape
+                    if lifecycle_shape(argv) is not None:
+                        return self._lifecycle_lane()
                 if argv[0] == "claims":
                     # A repository page is a discovery frame even though its
                     # audit may promote the lease. Hand it back before letting
@@ -6302,6 +6313,18 @@ class EnvironmentRPCServer:
                         "stderr": "",
                         "exit_code": 0,
                     }}
+        if command in {"checkpoint", "complete"} and argv[:2] == [command, session_id]:
+            from .observation import lifecycle_frame
+            result = lifecycle_frame(self.environment_service, argv, record.principal_id,
+                                     request_id, authorized_snapshot, record.bound_session_id)
+            if result is not None:
+                code, output, diagnostic = result
+                limit = MAX_RESPONSE_BYTES // 2
+                return {"ok": True, "result": {
+                    "exit_code": code, "stdout": output[:limit],
+                    "stderr": bounded_diagnostic(diagnostic, limit),
+                    "request_id": request_id, "principal_id": record.principal_id,
+                }}
         # Project only the snapshot authorized above. Mutation, preflight and
         # lifecycle operations continue through the full owner interface.
         if (command in {"context", "capabilities", "inspect", "claims"} and isinstance(authorized_snapshot, dict)
