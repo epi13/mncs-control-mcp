@@ -106,3 +106,5 @@ overlays and general workspace event delivery still need an owner.
 Keep the prior wheel and private recovery socket until an independent client
 has continued the same session after restart. Roll back the activation file
 and wheel together. Preserve the socket's durable replay state throughout.
+
+The exact SDK repository claims page queues with context, capabilities, inspection and continuation. Its durable audit may promote the shared handle. All mutation forms retain the publication queue. Reentrant provider invocations remain independent.

@@ -67,7 +67,7 @@ cannot distinguish compatibility builds. Recheck the pin after Fabric updates.
 ## Operational transport residency
 
 The compatibility revision in deploy/installed-control.rev queues entry,
-claims, checkpoint and completion frames before they borrow a Store lease.
+claim mutations, checkpoint and completion frames before they borrow a Store lease.
 The queue is local to the authenticated socket owner. Separate CLI users
 still coordinate through Store. Invocation and discovery can reenter the
 owner independently. The existing per-grant and session checks run after
