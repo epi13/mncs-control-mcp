@@ -96,7 +96,7 @@ def _decision(work, hashes, valid, count):
 
 
 def _native(work, function, values):
-    root = Path(__file__).with_name("resources")
+    root = Path(__file__).resolve(strict=True).with_name("resources")
     args = work / "args.json"
     args.write_text(json.dumps(values))
     receipt = _products_for(work, ["call", str(root / "observation.mncs"),

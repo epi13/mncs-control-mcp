@@ -245,3 +245,20 @@ def test_observation_reuse_requires_same_input_and_compiler(tmp_path, monkeypatc
     monkeypatch.setattr(obs, "_call", race)
     with pytest.raises(ValueError, match="changed"):
         get()
+
+
+def test_installed_parent_alias_resolves_before_package_validation(monkeypatch):
+    from pathlib import Path
+    from mncs_control_mcp import observation as obs
+
+    module = Path(obs.__file__).resolve()
+    alias = module.parent / ".." / module.parent.name / module.name
+    monkeypatch.setattr(obs, "__file__", str(alias))
+    def check(work, command, key, inputs):
+        assert len(inputs()) == 3
+        assert Path(command[1]).parent == module.parent / "resources"
+        raise RuntimeError("canonical inputs")
+    monkeypatch.setattr(obs, "_products_for", check)
+    import tempfile
+    with tempfile.TemporaryDirectory() as tmp, pytest.raises(RuntimeError, match="canonical inputs"):
+        obs._native(Path(tmp), "capability_page", [])
