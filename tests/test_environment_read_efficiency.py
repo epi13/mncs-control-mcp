@@ -221,8 +221,9 @@ def test_warm_selection_skips_history_but_rechecks_claims_principal_and_failures
     store.snapshots["ses_active"]["readiness"] = {"status": "unavailable"}
     assert service.campaign_continuation(repository)["continuations"][0]["readiness"]["status"] == "unavailable"
     service.authenticated_principal_id = "other-principal"
+    assert service.campaign_continuation(repository)["status"] == "not-found"
     with pytest.raises(ControlError) as foreign:
-        service.campaign_continuation(repository)
+        service.campaign_continuation(repository, campaign_id="current")
     assert foreign.value.code == "ENVIRONMENT_AUTHORITY_DENIED"
     service.authenticated_principal_id = "owner"
     store.snapshots["ses_active"]["snapshot_sequence"] = 2
@@ -529,3 +530,22 @@ def test_ambiguous_campaigns_caps_capsules_and_uses_projection_with_legacy_fallb
     single = service.campaign_continuation(repository)
     assert single["status"] == "ready"
     assert legacy_counts == {"open": 1, "context": 1}
+
+
+def test_real_store_is_reused_only_inside_one_frame(tmp_path):
+    service = EnvironmentService(_config(tmp_path))
+    package, created = package_with_stores()
+    with pytest.raises(InterruptedError), service.request_store_scope():
+        first = service._store(package)
+        created[0].backend = SimpleNamespace(_store=SimpleNamespace(_closed=False))
+        first.close()
+        second = service._store(package)
+        assert second._wrapped_store is created[0]
+        second.close()
+        raise InterruptedError()
+    assert created[0].closes == 1 and not service._store_pool
+    with service.request_store_scope():
+        third = service._store(package)
+        assert third._wrapped_store is not created[0]
+        third.close()
+    service.close()

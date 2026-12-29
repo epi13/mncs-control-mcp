@@ -8603,6 +8603,7 @@ def test_grant_files_live_outside_shared_sandbox_home(tmp_path: Path) -> None:
     server.start()
     try:
         assert server.status() == {
+            "residency": dict(environment_rpc_module.limits(), replay_bytes=0, replay_count=0),
             "provider": "mncs-control-environment-rpc",
             "available": True,
             "state": "ready",

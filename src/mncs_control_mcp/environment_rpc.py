@@ -22,12 +22,14 @@ import subprocess
 import sys
 import threading
 import time
+import weakref
 from collections import OrderedDict
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from .residency import Replay, limits
 from .effect_admission import (
     STRUCTURED_RPC_PROTOCOL,
     EffectAdmissionGate,
@@ -279,11 +281,11 @@ class EnvironmentRPCServer:
         self._lock = threading.RLock()
         self._grants: dict[str, _GrantRecord] = {}
         self._request_condition = threading.Condition(threading.RLock())
-        self._request_records: OrderedDict[str, tuple[str, str, dict[str, Any]]] = OrderedDict()
+        self._request_records = Replay(self.socket_path.parent)
         self._active_requests: set[str] = set()
         self._active_request_sessions: dict[str, str] = {}
         self._active_request_peer_ids: dict[str, dict[str, object]] = {}
-        self._session_locks: dict[str, threading.RLock] = {}
+        self._session_locks = weakref.WeakValueDictionary()
         self._fenced_sessions: set[str] = set()
         self._socket: socket.socket | None = None
         self._socket_identity: tuple[int, int] | None = None
@@ -397,6 +399,8 @@ class EnvironmentRPCServer:
                 available = False
         return {
             "provider": "mncs-control-environment-rpc",
+            "residency": dict(limits(), replay_bytes=self._request_records.used,
+                              replay_count=len(self._request_records)),
             "available": available,
             "state": "ready" if available else "unavailable",
             "authorization": "per-execution-grant-and-peer-credentials",
@@ -1135,6 +1139,9 @@ class EnvironmentRPCServer:
                     except OSError:
                         pass
                     break
+                if len(self._connection_threads) >= limits()["outstanding"]:
+                    connection.close()
+                    continue
                 self._connection_threads.add(worker)
             try:
                 worker.start()
@@ -1149,7 +1156,12 @@ class EnvironmentRPCServer:
 
     def _run_connection(self, connection: socket.socket) -> None:
         try:
-            self._serve_connection(connection)
+            scope = getattr(self.environment_service, "request_store_scope", None)
+            if scope is None:
+                self._serve_connection(connection)
+            else:
+                with scope():
+                    self._serve_connection(connection)
         finally:
             with self._lock:
                 self._connection_threads.discard(threading.current_thread())
@@ -5362,6 +5374,12 @@ class EnvironmentRPCServer:
                 result.append(item)
         return result
 
+    def _reserve_rpc(self, key, principal, digest, mutation):
+        if len(self._active_requests) >= limits()["outstanding"]:
+            raise ControlError("ENVIRONMENT_RPC_BUSY", "active operation budget exhausted")
+        self._request_records.reserve(key, principal, digest, mutation)
+        self._active_requests.add(key)
+
     def _dispatch_structured(
         self,
         request: dict[str, Any],
@@ -5431,7 +5449,7 @@ class EnvironmentRPCServer:
                         "ENVIRONMENT_PUBLICATION_AMBIGUOUS",
                         "matching structured Environment RPC request is still in flight",
                     )
-            prior = self._request_records.get(request_id)
+            prior = self._request_records.lookup(request_id)
             if prior is not None:
                 prior_principal, prior_digest, cached_response = prior
                 if prior_principal != client_principal_id or prior_digest != content_digest:
@@ -5441,7 +5459,7 @@ class EnvironmentRPCServer:
                     )
                 self._request_records.move_to_end(request_id)
                 return cached_response
-            self._active_requests.add(request_id)
+            self._reserve_rpc(request_id, client_principal_id, content_digest, False)
         try:
             payload: dict[str, Any]
             if operation == "status":
@@ -5563,9 +5581,7 @@ class EnvironmentRPCServer:
                 "result": payload,
             }
             with self._request_condition:
-                self._request_records[request_id] = (client_principal_id, content_digest, response)
-                while len(self._request_records) > 256:
-                    self._request_records.popitem(last=False)
+                self._request_records.remember(request_id, client_principal_id, content_digest, response)
             return response
         finally:
             with self._request_condition:
@@ -5619,7 +5635,7 @@ class EnvironmentRPCServer:
                             "ENVIRONMENT_PUBLICATION_AMBIGUOUS",
                             "matching Environment request is still being reconciled",
                         )
-                prior = self._request_records.get(request_id)
+                prior = self._request_records.lookup(request_id)
                 if prior is not None:
                     prior_principal, prior_digest, response = prior
                     if prior_principal != grant.principal_id or prior_digest != content_digest:
@@ -5640,7 +5656,10 @@ class EnvironmentRPCServer:
                             self._authorize_session(prior_argv[1], grant.principal_id)
                             return response
                     return response
-                self._active_requests.add(request_id)
+                mutation = self._read_only_operation_identity(argv) is None or (
+                    isinstance(argv, list) and argv and argv[0] == "claims"
+                    and _has_option(argv, "--release-claim"))
+                self._reserve_rpc(request_id, grant.principal_id, content_digest, mutation)
                 if peer_pid is not None:
                     self._active_request_peer_ids[request_id] = (
                         self._current_request_process_identity(peer_pid)
@@ -5745,12 +5764,7 @@ class EnvironmentRPCServer:
                 response=response,
             )
             with self._request_condition:
-                self._request_records[request_id] = (
-                    grant.principal_id, content_digest, response
-                )
-                self._request_records.move_to_end(request_id)
-                while len(self._request_records) > 2048:
-                    self._request_records.popitem(last=False)
+                self._request_records.remember(request_id, grant.principal_id, content_digest, response)
                 self._active_requests.discard(request_id)
                 self._active_request_sessions.pop(request_id, None)
                 self._active_request_peer_ids.pop(request_id, None)
@@ -8637,6 +8651,8 @@ class EnvironmentRPCServer:
                 if remaining <= 0.0:
                     break
                 worker.join(timeout=remaining)
+            with self._request_condition:
+                self._request_records.clear()
             if self._owns_environment_service:
                 close_service = getattr(self.environment_service, "close", None)
                 if callable(close_service):

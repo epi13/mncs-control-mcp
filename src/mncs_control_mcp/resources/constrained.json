@@ -1,0 +1,85 @@
+{
+  "call": {
+    "artifact_identity": "mncs:compiler:backend-artifact:dce22484881d9203fb958585ec099a68f6b968043579a7d9de0465311af72c2d",
+    "artifact_sha256": "401cbb0724224d9bf6d9ab121b1958d847b085b265cf20a902e21999b319d88c",
+    "backend": "mncs-research-bytecode",
+    "returned": [
+      {
+        "record": {
+          "fields": [
+            [
+              "idle_index_bytes",
+              {
+                "integer": {
+                  "type": {
+                    "bits": 64,
+                    "signed": false
+                  },
+                  "value": 0
+                }
+              }
+            ],
+            [
+              "metadata_bytes",
+              {
+                "integer": {
+                  "type": {
+                    "bits": 64,
+                    "signed": false
+                  },
+                  "value": 262144
+                }
+              }
+            ],
+            [
+              "outstanding",
+              {
+                "integer": {
+                  "type": {
+                    "bits": 64,
+                    "signed": false
+                  },
+                  "value": 2
+                }
+              }
+            ],
+            [
+              "response_bytes",
+              {
+                "integer": {
+                  "type": {
+                    "bits": 64,
+                    "signed": false
+                  },
+                  "value": 2097152
+                }
+              }
+            ],
+            [
+              "responses",
+              {
+                "integer": {
+                  "type": {
+                    "bits": 64,
+                    "signed": false
+                  },
+                  "value": 128
+                }
+              }
+            ]
+          ],
+          "name": "Limits",
+          "type_identity": "mncs:0.2:record-type:mncs.control.residency.v1::Limits::idle_index_bytes%3Au64%3Bmetadata_bytes%3Au64%3Boutstanding%3Au64%3Bresponse_bytes%3Au64%3Bresponses%3Au64%3B"
+        }
+      }
+    ],
+    "reused_session": true,
+    "status": "returned",
+    "steps": 17
+  },
+  "canonical_arguments_sha256": "3133162127ffc3d1e555c32ec34700875f3904575f038f7fdd00731ef820829b",
+  "function": "limits",
+  "module": "mncs.control.residency.v1",
+  "schema_version": "mncs.application-call/1",
+  "status": "returned"
+}

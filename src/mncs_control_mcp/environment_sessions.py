@@ -25,10 +25,12 @@ import sys
 import threading
 import zlib
 from collections import OrderedDict
+from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path, PurePosixPath
 from typing import Any
 
+from .residency import Window, limits
 from .config import ControlConfig
 from .environment_source import (
     environment_source_state_path,
@@ -404,14 +406,15 @@ class EnvironmentService:
         self.authenticated_principal_id: str | None = None
         self._environment_path_cache: Path | None = None
         self._store_pool_lock = threading.Lock()
+        self._request_store = threading.local()
         self._store_pool: list[Any] = []
         self._store_pool_key: tuple[Any, str] | None = None
         self._closed = False
         self._snapshot_meta_lock = threading.Lock()
-        self._snapshot_meta_cache: OrderedDict[tuple[str, str, int], dict[str, Any]] = OrderedDict()
-        self._scope_grant_meta_cache: OrderedDict[
-            tuple[str, str, tuple[int, int, int]], frozenset[str]
-        ] = OrderedDict()
+        self._limits = limits()
+        half = self._limits["metadata_bytes"] // 2
+        self._snapshot_meta_cache = Window(half, _SNAPSHOT_META_CACHE_MAX)
+        self._scope_grant_meta_cache = Window(half, _SCOPE_GRANT_META_CACHE_MAX)
 
     @property
     def environment_path(self) -> Path:
@@ -473,6 +476,21 @@ class EnvironmentService:
             except Exception:
                 pass
 
+    @contextmanager
+    def request_store_scope(self):
+        """One connection serves exactly one authenticated frame."""
+        local = self._request_store
+        if hasattr(local, "lease"):
+            raise RuntimeError("nested Environment request scope")
+        local.lease = None
+        try:
+            yield
+        finally:
+            lease = local.lease
+            del local.lease
+            if lease is not None:
+                self._close_store_quietly(lease[1])
+
     def _release_pooled_store(
         self, pool_key: tuple[Any, str], backend: Any, *, tainted: bool = False,
     ) -> None:
@@ -481,6 +499,12 @@ class EnvironmentService:
         raw_store = getattr(getattr(backend, "backend", None), "_store", None)
         if tainted or getattr(raw_store, "_closed", False):
             self._close_store_quietly(backend)
+            return
+        if raw_store is not None and not self._limits["idle_index_bytes"]:
+            if not self._closed and getattr(self._request_store, "lease", False) is None:
+                self._request_store.lease = (pool_key, backend)
+            else:
+                self._close_store_quietly(backend)
             return
         repool = False
         with self._store_pool_lock:
@@ -529,6 +553,13 @@ class EnvironmentService:
                     self._store_pool_key = pool_key
                 elif self._store_pool:
                     backend = self._store_pool.pop()
+            lease = getattr(self._request_store, "lease", None)
+            if lease is not None:
+                self._request_store.lease = None
+                if lease[0] == pool_key and backend is None:
+                    backend = lease[1]
+                else:
+                    stale.append(lease[1])
             for old in stale:
                 self._close_store_quietly(old)
             if key_changed:
@@ -898,9 +929,6 @@ class EnvironmentService:
             if self._closed:
                 return
             self._scope_grant_meta_cache[key] = repos
-            self._scope_grant_meta_cache.move_to_end(key)
-            while len(self._scope_grant_meta_cache) > _SCOPE_GRANT_META_CACHE_MAX:
-                self._scope_grant_meta_cache.popitem(last=False)
 
     def _get_snapshot_meta(
         self, state_key: str, session_id: str, head_revision: int,
@@ -976,9 +1004,6 @@ class EnvironmentService:
             if self._closed:
                 return
             self._snapshot_meta_cache[key] = meta
-            self._snapshot_meta_cache.move_to_end(key)
-            while len(self._snapshot_meta_cache) > _SNAPSHOT_META_CACHE_MAX:
-                self._snapshot_meta_cache.popitem(last=False)
 
     def campaign_continuation(
         self, repository: str, campaign_id: str | None = None,

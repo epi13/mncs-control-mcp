@@ -1,0 +1,23 @@
+mncs 0.19;
+module mncs.control.residency.v1;
+
+// Host supplies installed physical memory in MiB. Unknown selects the
+// constrained profile. All limits cover the service, not each connection.
+record Limits {
+    responses: u64,
+    response_bytes: u64,
+    metadata_bytes: u64,
+    idle_index_bytes: u64,
+    outstanding: u64
+}
+
+fn limits(memory_mib: u64) -> (result: Limits) {
+    let small: bool = memory_mib < 2048;
+    return Limits {
+        responses: select(small, 128, 512),
+        response_bytes: select(small, 2097152, 8388608),
+        metadata_bytes: select(small, 262144, 1048576),
+        idle_index_bytes: 0,
+        outstanding: select(small, 2, 8)
+    };
+}
