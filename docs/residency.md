@@ -108,3 +108,20 @@ has continued the same session after restart. Roll back the activation file
 and wheel together. Preserve the socket's durable replay state throughout.
 
 The exact SDK repository claims page queues with context, capabilities, inspection and continuation. Its durable audit may promote the shared handle. All mutation forms retain the publication queue. Reentrant provider invocations remain independent.
+
+## Authenticated checkpoint and completion
+
+For a selected session the installed bridge can lend its authorized Store
+handle to the pinned Environment command. It serializes these forms with
+publication and discovery, in that order, before taking session locks.
+The lifecycle_lease export admits matching providers, selected sessions
+and authenticated owners within the SDK frame limits. Reentrant calls,
+entry and other mutations are outside this path.
+
+The bridge supplies request-local arguments, streams and identity. The
+installed Environment provider still performs checkpoint, completion,
+claim release and durable replay. Changes to the provider or unsupported
+forms retain isolated dispatch before execution. Once execution starts,
+reconcile an ambiguous reply by its original request identity. Never
+retry through a second writer. A lifecycle_lease counter records policy
+execution only. Confirm the returned checkpoint and claim state separately.
