@@ -1,6 +1,7 @@
 mncs 0.19;
 module mncs.control.tests.continuation;
 use mncs.control.continuation.v1 as c;
+use mncs.control.residency.v1 as r;
 use mncs.test.assertions;
 use mncs.test.suite;
 
@@ -41,4 +42,16 @@ test help_refresh_checks_each_snapshot() -> (result: TestResult) {
         c.valid_help(valid) && !c.valid_help(valid[0..25])
         && !c.valid_help(replace(valid,12,0)) && !c.valid_help(replace(valid,12,255))
         && !c.valid_help(replace(valid,2,120)) && c.valid_help(valid),99406));
+}
+
+test aggregate_residency_limits() -> (result: TestResult) {
+    let pi: r.Limits = r.limits(512);
+    let large: r.Limits = r.limits(32768);
+    return from_assertion(equals_bool(true,
+        pi.response_bytes == 2097152 && pi.outstanding == 2
+        && pi.metadata_bytes == 262144 && pi.responses == 128
+        && r.limits(0).response_bytes == pi.response_bytes
+        && large.response_bytes == 8388608 && large.outstanding == 8
+        && large.metadata_bytes == 1048576 && large.responses == 512
+        && large.idle_index_bytes == 0 && pi.idle_index_bytes == 0, 99407));
 }

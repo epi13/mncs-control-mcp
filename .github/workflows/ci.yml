@@ -149,7 +149,7 @@ jobs:
             echo "${cmd[1]}"
             "${runner[@]}" "${cmd[@]}" </dev/null > "target/receipts/${cmd[1]}.json"
           done < <(jq -r '.contracts.tests[].command.argv|@tsv' .mncs/project.json | tr -d '\r')
-          jq -se 'length==3 and ([.[].summary.passed]|add)==6 and all(.[]; .verdict=="PASS" and .execution.fallback==false and .execution.host_subprocesses==0 and .summary.passed==.selection.available_test_count)' target/receipts/*-tests.json
+          jq -se 'length==3 and ([.[].summary.passed]|add)==7 and all(.[]; .verdict=="PASS" and .execution.fallback==false and .execution.host_subprocesses==0 and .summary.passed==.selection.available_test_count)' target/receipts/*-tests.json
           jq -e '.status=="returned" and (.call.returned[0].record.fields|map({key:.[0],value:.[1]})|from_entries|.omitted_bytes.integer.value==7967 and .omitted_items.integer.value==3)' target/receipts/diagnostic-window.json
           if git ls-files | grep -Ei '\.(py|sc|rs|c|h|inc|sh|ps1|bat|cmd|js|ts|mjs|go|ini)$|(^|/)(Makefile|pyproject\.toml|Cargo\.toml|Cargo\.lock|uv\.lock)$'; then exit 1; fi
           test "$(git ls-files '*.json' | wc -l)" -ge 50
