@@ -10489,3 +10489,32 @@ def test_project_entry_allows_only_exact_campaign_granted_writable_repositories(
         owner_grants=grants,
         campaign_id="cmp_scope_test",
     )
+
+
+def test_discovery_lock_covers_lease_return_but_not_socket_io(tmp_path):
+    from contextlib import contextmanager
+    events = []
+
+    @contextmanager
+    def scope():
+        events.append(("borrow", server._discovery_lock.locked()))
+        try:
+            yield
+        finally:
+            events.append(("return", server._discovery_lock.locked()))
+
+    server = EnvironmentRPCServer(
+        ControlConfig(sandbox_home=tmp_path / "home",
+                      environment_rpc_socket=tmp_path / "rpc" / "environment.sock"),
+        environment_service=SimpleNamespace(state_dir=tmp_path / "state", request_store_scope=scope),
+        policy=object())
+    server._peer_credentials = lambda conn: (10, os.getuid())
+    server._grant = lambda *args: SimpleNamespace(client_pid=None)
+    server.dispatch = lambda *args, **kw: {"ok": True, "result": {}}
+    server._send_frame = lambda *args: events.append(("send", server._discovery_lock.locked()))
+    for command in ("continuation", "context", "capabilities", "invoke"):
+        server._receive_frame = lambda conn: {"argv": [command]}
+        events.clear()
+        server._serve_connection(mock.MagicMock())
+        held = command != "invoke"
+        assert events == [("borrow", held), ("return", held), ("send", False)]

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import errno
 import hashlib
+from contextlib import nullcontext
 import json
 import logging
 import os
@@ -291,6 +292,7 @@ class EnvironmentRPCServer:
         self._socket_identity: tuple[int, int] | None = None
         self._thread: threading.Thread | None = None
         self._connection_threads: set[threading.Thread] = set()
+        self._discovery_lock = threading.Lock()
         self._closed = False
         self._close_done = threading.Event()
         self._closing_thread_id: int | None = None
@@ -1156,12 +1158,7 @@ class EnvironmentRPCServer:
 
     def _run_connection(self, connection: socket.socket) -> None:
         try:
-            scope = getattr(self.environment_service, "request_store_scope", None)
-            if scope is None:
-                self._serve_connection(connection)
-            else:
-                with scope():
-                    self._serve_connection(connection)
+            self._serve_connection(connection)
         finally:
             with self._lock:
                 self._connection_threads.discard(threading.current_thread())
@@ -1311,9 +1308,19 @@ class EnvironmentRPCServer:
                         self._grant(request, peer_uid, peer_pid)
                         if peer_pid is not None else self._grant(request, peer_uid)
                     )
-                    response = self.dispatch(
-                        request, peer_uid=peer_uid, peer_pid=peer_pid,
-                    )
+                    # Keep slow frame reads and socket writes outside the
+                    # exclusive handoff. The next discovery must wait until
+                    # the first frame has returned its Store lease. Provider
+                    # effects may reenter Control and never take this lock.
+                    argv = request.get("argv")
+                    discovery = (isinstance(argv, list) and bool(argv)
+                                 and argv[0] in ("context", "continuation", "capabilities")
+                                 and request.get("protocol") != STRUCTURED_RPC_PROTOCOL)
+                    scope = getattr(self.environment_service, "request_store_scope", nullcontext)
+                    with self._discovery_lock if discovery else nullcontext(), scope():
+                        response = self.dispatch(
+                            request, peer_uid=peer_uid, peer_pid=peer_pid,
+                        )
             except ControlError as error:
                 response = {"ok": False, "error": {
                     "code": error.code, "message": error.message,
