@@ -1,0 +1,92 @@
+mncs 0.19;
+module mncs.control.foreground_transport.v1;
+
+use mncs.std.json_cursor.v1 as json;
+use mncs.control.foreground.v1 as route;
+use mncs.fabric.foreground.v1 as fabric;
+use mncs.fabric.foreground_wire.v1 as wire;
+
+// The caller supplies only the tool arguments. All Evidence and Receipt
+// fields come from the authenticated boundary, never the JSON or packet.
+fn write_task() -> (result: route.Task) {
+    return route.Task { task_type: [114,117,110,45,97,112,112], project: [109,110,99,115,45,119,114,105,116,101],
+        node: [99,111,108,108,97,109,111,114,101,48,50,45,119,105,110,100,111,119,115], artifact_path: [116,101,115,116,115,47,102,105,120,116,117,114,101,115,47,102,111,114,101,103,114,111,117,110,100,47,98,117,110,100,108,101,46,106,115,111,110],
+        parameter_count: 1, model_override: false };
+}
+
+record Parser { scan: json.StrictCursor, seen: u64, pending: u64 }
+
+fn key(name: [byte; up_to 1024], depth: byte) -> (result: u64) {
+    if depth == 2 && name == [97,114,116,105,102,97,99,116,95,112,97,116,104] { return 16; }
+    if depth != 1 { return 0; }
+    if name == [112,114,111,106,101,99,116] { return 1; }
+    if name == [110,111,100,101] { return 2; }
+    if name == [116,97,115,107,95,116,121,112,101] { return 4; }
+    if name == [112,97,114,97,109,101,116,101,114,115] { return 8; }
+    return 0;
+}
+
+fn value(field: u64, text: [byte; up_to 1024]) -> (result: bool) {
+    let t: route.Task = write_task();
+    return (field == 1 && text == t.project) || (field == 2 && text == t.node)
+        || (field == 4 && text == t.task_type) || (field == 16 && text == t.artifact_path);
+}
+
+fn advance(p: Parser, input: [byte; up_to 1024], i: u64) -> (result: Parser) {
+    let scan: json.StrictCursor = json.strict_feed_byte(p.scan,input[i]);
+    let c: json.Cursor = scan.cursor;
+    if !c.valid || !scan.syntax.valid { return Parser { ..p, seen: 32 }; }
+    let q: Parser = Parser { ..p, scan: scan };
+    if !c.token_event { return q; }
+    if c.token_kind == 7 {
+        if c.token_depth == 0 && p.seen == 0 { return q; }
+        if c.token_depth != 1 || p.pending != 8 { return Parser { ..p, seen: 32 }; }
+        return Parser { ..q, pending: 0 };
+    }
+    if c.token_kind == 9 && p.pending == 0 { return q; }
+    if c.token_kind != 1 && c.token_kind != 2 { return Parser { ..p, seen: 32 }; }
+    let text: [byte; up_to 1024] = input[c.token_start+1..c.token_end-1];
+    if c.token_kind == 1 {
+        let field: u64 = key(text,c.token_depth);
+        if field == 0 || (p.seen & field) != 0 || p.pending != 0 { return Parser { ..p, seen: 32 }; }
+        return Parser { ..q, pending: field, seen: p.seen | field };
+    }
+    if !value(p.pending,text) { return Parser { ..p, seen: 32 }; }
+    return Parser { ..q, pending: 0 };
+}
+
+// Exact ASCII spellings, independent of member order and whitespace.
+// Reject escaped aliases, repeated keys, additional grants and trailing data.
+fn valid(input: [byte; up_to 1024]) -> (result: bool) {
+    iterate i up_to 1024 carrying p: Parser = Parser { scan: json.strict_init(), seen: 0, pending: 0 } {
+        if i >= input.len { return p.seen == 31 && p.pending == 0 && json.strict_is_complete(p.scan); }
+        let updated: Parser = advance(p,input,i);
+        if updated.seen > 31 { return false; }
+        next p = updated;
+    }
+    return p.seen == 31 && p.pending == 0 && json.strict_is_complete(p.scan);
+}
+
+record Dispatch { action: u64, packet: [byte; up_to 1024] }
+
+// Empty packet for denial, receipt lookup and unknown reservations.
+// Only a fresh authorized request can produce foreground.request.
+fn dispatch_fabric_job(input: [byte; up_to 1024], e: route.Evidence) -> (result: Dispatch) {
+    let no: Dispatch = Dispatch { action: 0, packet: [] };
+    if !valid(input) { return no; }
+    let h: route.Handoff = route.dispatch(write_task(),e);
+    if h.action != 1 { return Dispatch { ..no, action: h.action }; }
+    if h.command != 8 || h.mode != 1 || h.capacity != 964 { return no; }
+    let packet: [byte; up_to 1024] = wire.request(e.binding,e.peer,e.now,e.phase);
+    if packet.len != 168 { return no; }
+    return Dispatch { action: 1, packet: packet };
+}
+
+// Require both the durable authenticated result and matching envelope
+// payload. An unauthenticated stdout frame cannot establish completion.
+fn result_matches(input: [byte; up_to 1024], e: route.Evidence,
+                  packet: [byte; up_to 1024], r: fabric.Receipt) -> (result: bool) {
+    if e.phase != 2 || !r.authenticated || !valid(input) { return false; }
+    if !route.accepted(write_task(),e,r) { return false; }
+    return wire.matches(packet,e.binding,r);
+}

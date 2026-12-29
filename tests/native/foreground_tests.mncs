@@ -5,6 +5,8 @@ use mncs.test.suite;
 use mncs.control.foreground.v1 as route;
 use mncs.control.mediation.v1 as control;
 use mncs.fabric.foreground.v1 as fabric;
+use mncs.fabric.foreground_wire.v1 as wire;
+use mncs.control.foreground_transport.v1 as adapter;
 
 fn task() -> (result: route.Task) {
     return route.Task { task_type: [114,117,110,45,97,112,112], project: [109,110,99,115,45,119,114,105,116,101],
@@ -95,4 +97,63 @@ test authenticated_receipt_only() -> (result: TestResult) {
         && !route.accepted(t,done,fabric.Receipt { ..r, job: [9;32] })
         && !route.accepted(t,done,fabric.Receipt { ..r, note: [0;12] })
         && !route.accepted(t,done,fabric.Receipt { ..r, observation: [0;951] }),37004));
+}
+
+fn alter(data: [byte; up_to 1024], at: u64, v: byte) -> (result: [byte; up_to 1024]) {
+    let zero: [byte;1024] = [0;1024];
+    let full: [byte;1024] = copy_span(zero,0,data,0,data.len);
+    let changed: [byte;1024] = replace(full,at,v);
+    return changed[0..data.len];
+}
+
+// Exact bytes from Write's tests/fixtures/foreground/request.json.
+fn arguments() -> (result: [byte; up_to 1024]) {
+    return [123,10,32,32,34,112,114,111,106,101,99,116,34,58,32,34,109,110,99,115,45,119,114,105,116,101,34,44,10,32,32,34,110,111,100,101,34,58,32,34,99,111,108,108,97,109,111,114,101,48,50,45,119,105,110,100,111,119,115,34,44,10,32,32,34,116,97,115,107,95,116,121,112,101,34,58,32,34,114,117,110,45,97,112,112,34,44,10,32,32,34,112,97,114,97,109,101,116,101,114,115,34,58,32,123,10,32,32,32,32,34,97,114,116,105,102,97,99,116,95,112,97,116,104,34,58,32,34,116,101,115,116,115,47,102,105,120,116,117,114,101,115,47,102,111,114,101,103,114,111,117,110,100,47,98,117,110,100,108,101,46,106,115,111,110,34,10,32,32,125,10,125,10];
+}
+
+test strict_tool_arguments() -> (result: TestResult) {
+    let duplicate: [byte; up_to 1024] = [123,34,110,111,100,101,34,58,34,99,111,108,108,97,109,111,114,101,48,50,45,119,105,110,100,111,119,115,34,44,34,112,114,111,106,101,99,116,34,58,34,109,110,99,115,45,119,114,105,116,101,34,44,34,110,111,100,101,34,58,34,99,111,108,108,97,109,111,114,101,48,50,45,119,105,110,100,111,119,115,34,44,34,116,97,115,107,95,116,121,112,101,34,58,34,114,117,110,45,97,112,112,34,44,34,112,97,114,97,109,101,116,101,114,115,34,58,123,34,97,114,116,105,102,97,99,116,95,112,97,116,104,34,58,34,116,101,115,116,115,47,102,105,120,116,117,114,101,115,47,102,111,114,101,103,114,111,117,110,100,47,98,117,110,100,108,101,46,106,115,111,110,34,125,125];
+    let extra: [byte; up_to 1024] = [123,34,112,114,111,106,101,99,116,34,58,34,109,110,99,115,45,119,114,105,116,101,34,44,34,110,111,100,101,34,58,34,99,111,108,108,97,109,111,114,101,48,50,45,119,105,110,100,111,119,115,34,44,34,116,97,115,107,95,116,121,112,101,34,58,34,114,117,110,45,97,112,112,34,44,34,112,97,114,97,109,101,116,101,114,115,34,58,123,34,97,114,103,118,34,58,91,93,44,34,97,114,116,105,102,97,99,116,95,112,97,116,104,34,58,34,116,101,115,116,115,47,102,105,120,116,117,114,101,115,47,102,111,114,101,103,114,111,117,110,100,47,98,117,110,100,108,101,46,106,115,111,110,34,125,125];
+    let reordered: [byte; up_to 1024] = [123,34,112,97,114,97,109,101,116,101,114,115,34,58,123,34,97,114,116,105,102,97,99,116,95,112,97,116,104,34,58,34,116,101,115,116,115,47,102,105,120,116,117,114,101,115,47,102,111,114,101,103,114,111,117,110,100,47,98,117,110,100,108,101,46,106,115,111,110,34,125,44,34,116,97,115,107,95,116,121,112,101,34,58,34,114,117,110,45,97,112,112,34,44,34,110,111,100,101,34,58,34,99,111,108,108,97,109,111,114,101,48,50,45,119,105,110,100,111,119,115,34,44,34,112,114,111,106,101,99,116,34,58,34,109,110,99,115,45,119,114,105,116,101,34,125];
+    let raw: [byte; up_to 1024] = arguments();
+    return from_assertion(equals_bool(true,adapter.valid(raw) && adapter.valid(reordered)
+        && !adapter.valid(duplicate) && !adapter.valid(extra)
+        && !adapter.valid(raw[0..168]) && !adapter.valid(alter(raw,raw.len-1,123))
+        && !adapter.valid([]) && !adapter.valid([123,125]),37101));
+}
+
+test request_reaches_reserved_worker() -> (result: TestResult) {
+    let raw: [byte; up_to 1024] = arguments();
+    let e: route.Evidence = evidence();
+    let h: adapter.Dispatch = adapter.dispatch_fabric_job(raw,e);
+    let s: fabric.Staged = fabric.Staged { inventory: e.binding.inventory,
+        files: 35, bytes: 235936, verified: true, fresh_scratch: true };
+    let unknown: adapter.Dispatch = adapter.dispatch_fabric_job(raw,route.Evidence { ..e, phase: 1 });
+    let committed: adapter.Dispatch = adapter.dispatch_fabric_job(raw,route.Evidence { ..e, phase: 2 });
+    return from_assertion(equals_bool(true,h.action == 1 && h.packet.len == 168
+        && wire.bound(h.packet,e.binding,e.peer,e.now)
+        && wire.worker(h.packet,e.binding,e.peer,e.now,s,e.binding.job,true) == 8
+        && wire.worker(h.packet,e.binding,e.peer,e.now,s,e.binding.job,false) == 0
+        && !wire.bound(alter(h.packet,56,0),e.binding,e.peer,e.now)
+        && unknown.action == 3 && unknown.packet.len == 0
+        && committed.action == 2 && committed.packet.len == 0
+        && adapter.dispatch_fabric_job(raw,route.Evidence { ..e, command: 5 }).packet.len == 0
+        && adapter.dispatch_fabric_job(raw,route.Evidence { ..e, owner: false }).packet.len == 0,37102));
+}
+
+test committed_response_is_exact() -> (result: TestResult) {
+    let raw: [byte; up_to 1024] = arguments();
+    let e: route.Evidence = evidence();
+    let done: route.Evidence = route.Evidence { ..e, phase: 2 };
+    let r: fabric.Receipt = fabric.Receipt { job: e.binding.job, lease: 9, authenticated: true,
+        worker: e.peer.name, completed: 1200, exited: true, status: 0, timed_out: false, truncated: false,
+        observation: fixture(), note: [72,101,108,108,111,32,119,111,114,108,100,33] };
+    let packet: [byte; up_to 1024] = wire.response(e.binding,r);
+    return from_assertion(equals_bool(true,packet.len == 1024 && adapter.result_matches(raw,done,packet,r)
+        && !adapter.result_matches(raw,e,packet,r)
+        && !adapter.result_matches(raw,done,packet,fabric.Receipt { ..r, authenticated: false })
+        && !adapter.result_matches(raw,done,packet,fabric.Receipt { ..r, truncated: true })
+        && !adapter.result_matches(raw,done,packet[0..1023],r)
+        && !adapter.result_matches(raw,done,alter(packet,1023,0),r)
+        && !adapter.result_matches(raw,done,alter(packet,56,1),r),37103));
 }
