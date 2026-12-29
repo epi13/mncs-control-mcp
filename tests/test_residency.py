@@ -186,3 +186,62 @@ def test_missing_activation_lock_fails_before_open(tmp_path, monkeypatch):
         with _state_lock(tmp_path / "state"):
             pytest.fail("unlocked activation")
     assert not list(tmp_path.iterdir())
+
+
+def test_publication_lane_excludes_duplicate_writers_and_allows_nested_reads():
+    import threading
+    from mncs_control_mcp.environment_rpc import EnvironmentRPCServer, STRUCTURED_RPC_PROTOCOL
+
+    server = object.__new__(EnvironmentRPCServer)
+    server._publication_lane = threading.Lock()
+    server._discovery_lock = threading.Lock()
+    started, entered = threading.Event(), threading.Event()
+
+    def other():
+        started.set()
+        with server._request_lane({"argv": ["claims", "session", "--acquire", "repo"]}):
+            entered.set()
+
+    with server._request_lane({"argv": ["enter"]}):
+        worker = threading.Thread(target=other)
+        worker.start()
+        assert started.wait(3)
+        for op in ("claims", "checkpoint", "complete"):
+            assert server._request_lane({"argv": [op]}) is server._publication_lane
+        for req in ({"argv": ["invoke"]}, {"argv": ["continuation"]},
+                    {"protocol": STRUCTURED_RPC_PROTOCOL, "argv": ["enter"]}):
+            assert server._request_lane(req) is not server._publication_lane
+        assert not entered.is_set()
+    worker.join(3)
+    assert entered.is_set()
+
+
+def test_observation_reuse_requires_same_input_and_compiler(tmp_path, monkeypatch):
+    from mncs_control_mcp import observation as obs
+    calls = []
+    tool = ["compiler", 1]
+    source = [b"one"]
+
+    def run(work, command):
+        calls.append(command)
+        return {"valid": True, "inventory": {"name": len(calls)}}
+
+    monkeypatch.setattr(obs, "_tool", lambda: tuple(tool))
+    monkeypatch.setattr(obs, "_call", run)
+    def get():
+        return obs._products_for(tmp_path, ["inventory"], str(tmp_path), lambda: source[0])
+
+    get()["inventory"].clear()
+    assert get()["inventory"]["name"] == 1
+    source[0] = b"two"
+    assert get()["inventory"]["name"] == 2
+    tool[1] += 1
+    assert get()["inventory"]["name"] == 3
+    assert obs._products.used <= obs._products.budget
+    source[0] = b"three"
+    def race(work, command):
+        tool[1] += 1
+        return {"valid": True}
+    monkeypatch.setattr(obs, "_call", race)
+    with pytest.raises(ValueError, match="changed"):
+        get()

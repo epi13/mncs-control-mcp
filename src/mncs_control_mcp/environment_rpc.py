@@ -305,6 +305,9 @@ class EnvironmentRPCServer:
         self._thread: threading.Thread | None = None
         self._connection_threads: set[threading.Thread] = set()
         self._discovery_lock = threading.Lock()
+        # Entry and lifecycle operations open independent Store writers.
+        # Queue before authorization reads allocate a generation or VM.
+        self._publication_lane = threading.Lock()
         self._closed = False
         self._close_done = threading.Event()
         self._closing_thread_id: int | None = None
@@ -1287,6 +1290,21 @@ class EnvironmentRPCServer:
             os.environ.pop(variable, None)
         return successful_checkpoint
 
+    def _request_lane(self, request):
+        """Serialize Store-owning CLI frames without holding a grant/session lock.
+
+        Provider invocations can reenter Control. They and the independent
+        structured protocol must never wait on a lane held by their caller.
+        """
+        if request.get("protocol") != STRUCTURED_RPC_PROTOCOL:
+            argv = request.get("argv")
+            if isinstance(argv, list) and argv:
+                if argv[0] in ("enter", "claims", "checkpoint", "complete"):
+                    return self._publication_lane
+                if argv[0] in ("context", "continuation", "capabilities", "inspect"):
+                    return self._discovery_lock
+        return nullcontext()
+
     def _serve_connection(self, connection: socket.socket) -> None:
         request: dict[str, Any] | None = None
         peer_pid: int | None = None
@@ -1324,12 +1342,8 @@ class EnvironmentRPCServer:
                     # exclusive handoff. The next discovery must wait until
                     # the first frame has returned its Store lease. Provider
                     # effects may reenter Control and never take this lock.
-                    argv = request.get("argv")
-                    discovery = (isinstance(argv, list) and bool(argv)
-                                 and argv[0] in ("context", "continuation", "capabilities", "inspect")
-                                 and request.get("protocol") != STRUCTURED_RPC_PROTOCOL)
                     scope = getattr(self.environment_service, "request_store_scope", nullcontext)
-                    with self._discovery_lock if discovery else nullcontext(), scope():
+                    with self._request_lane(request), scope():
                         response = self.dispatch(
                             request, peer_uid=peer_uid, peer_pid=peer_pid,
                         )

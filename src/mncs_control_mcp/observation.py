@@ -2,10 +2,64 @@
 import hashlib
 import json
 import os
+import shutil
 import stat
+import threading
 import subprocess
 import tempfile
 from pathlib import Path
+
+from .residency import Window
+
+# Only public compiler products for exact operator-selected inputs. Keep
+# serialized receipts, never snapshots, authority or client request bodies.
+_products = Window(512 * 1024, 32)
+_products_lock = threading.Lock()
+
+
+def _tool():
+    path = Path(shutil.which("mncs-gen10") or "").resolve(strict=True)
+    info = path.stat()
+    if not stat.S_ISREG(info.st_mode) or not os.access(path, os.X_OK):
+        raise ValueError("compiler unavailable")
+    return str(path), info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
+
+
+def _products_for(work, command, key, inputs):
+    tool = _tool()
+    before = inputs()
+    identity = (tool, key, before)
+    with _products_lock:
+        saved = _products.get(identity)
+    if saved is not None:
+        return json.loads(saved)
+    result = _call(work, [tool[0], *command])
+    if _tool() != tool or inputs() != before:
+        raise ValueError("compiler inputs changed during observation")
+    if result.get("valid") is True or result.get("status") == "returned":
+        encoded = json.dumps(result, separators=(",", ":")).encode()
+        with _products_lock:
+            _products[identity] = encoded
+    return result
+
+
+def _closure(root):
+    library = root / "library"
+    files = [root / "observation.mncs", *sorted(library.rglob("*.mncs"))]
+    if len(files) > 16 or any(p.resolve(strict=True) != p for p in files):
+        raise ValueError("unbounded observation library")
+    # Packaged, operator-owned sources only. Live workspace reads still
+    # require no-follow descriptors and never take this Windows path.
+    products = []
+    for path in files:
+        if not path.is_file():
+            raise ValueError("missing observation input")
+        with path.open("rb") as stream:
+            data = stream.read(262145)
+        if len(data) > 262144:
+            raise ValueError("oversized observation input")
+        products.append((str(path), hashlib.sha256(data).digest()))
+    return tuple(products)
 
 
 def _read(path, limit):
@@ -27,7 +81,7 @@ def _digest(value):
 def _call(work, args):
     with tempfile.TemporaryFile() as output:
         result = subprocess.run(args, stdin=subprocess.DEVNULL, stdout=output,
-                                stderr=subprocess.DEVNULL, cwd=work, timeout=5)
+                                stderr=subprocess.DEVNULL, cwd=work, timeout=20)
         if result.returncode not in (0, 1) or output.tell() > 4194304:
             raise ValueError("compiler observation unavailable")
         output.seek(0)
@@ -45,10 +99,11 @@ def _native(work, function, values):
     root = Path(__file__).with_name("resources")
     args = work / "args.json"
     args.write_text(json.dumps(values))
-    receipt = _call(work, ["mncs-gen10", "call", str(root / "observation.mncs"),
+    receipt = _products_for(work, ["call", str(root / "observation.mncs"),
                            "--library", str(root / "library"), "--module",
                            "mncs.control.observation.v1", "--function", function,
-                           "--args", str(args)])
+                           "--args", str(args)], ("call", function, _digest(values)),
+                            lambda: _closure(root))
     if (receipt.get("status") != "returned" or receipt["call"]["status"] != "returned"
             or receipt["call"]["backend"] != "mncs-research-bytecode"):
         raise ValueError("native context projection unavailable")
@@ -91,7 +146,8 @@ def attach(stdout, cwd, session_id, limit):
                     prior = None
                 copy = work / path.name
                 copy.write_bytes(_read(path, 262144))
-                current = _call(work, ["mncs-gen10", "declaration-inventory", str(copy)])
+                current = _products_for(work, ["declaration-inventory", str(copy)],
+                    ("inventory", str(path)), lambda: hashlib.sha256(_read(copy, 262144)).digest())
                 pairs[relative] = (current, prior)
             for relative, dependency in selection.items():
                 current, prior = pairs[relative]
