@@ -5,3 +5,28 @@ The native source in src/control/residency.mncs owns the service-wide limits. Ke
 Check RPC status for native-startup or packaged-constrained mode, artifact digest and replay occupancy. Missing Gen-10 selects only the conservative packaged receipt. The byte limits describe charged cache entries, not process RSS. A request can still load the operational Environment and Store VM for durable audit. The compatibility transport is still required for authenticated dispatch.
 
 Preserve the private mutation-receipts directory with the socket parent across upgrades. An evicted or interrupted mutation requires reconciliation against durable state. Do not erase receipts to retry. This fence cannot recover requests predating its installation or protect retries routed to a previous version. Retain digests until an authoritative retry expiry protocol exists. Monitor disk usage. A fallback to older clients must reconcile in-flight mutations before accepting retries.
+
+## Short-lived reuse and selected observations
+
+On hosts reporting at least 2048 MiB the native limits allow a single exclusive
+Store handoff for 3500 ms after a request. Expiry closes it. Small and unknown
+hosts receive no inter-request lease. Every operation still requires its own
+grant, principal and canonical snapshot. Test elapsed time and private memory
+after expiration as well as within a burst. The cap on replay data does not
+bound historical index construction, native admission or allocator retention.
+
+The optional operator environment variable MNCS_CONTROL_DECLARATIONS contains a
+JSON mapping from absolute project roots to at most four source names and their
+direct input names. Names are project relative. Use the module itself as input
+for a leaf. Activate the corresponding mncs-declarations path units first.
+The authenticated context path compares fresh compiler inventories with the
+shared views. The installed package includes exact Language Service context
+and Environment ambience sources, checked in compatibility CI. A missing
+projection is unknown. Missing language_observations does not establish health.
+This is a source declaration view with one configured input per module. It
+does not infer an import graph, type-check unsaved buffers or grant edit rights.
+
+Capability page boundaries and freshness decisions are native. The installed
+Environment still constructs session status and durably audits reads. A
+capability summary is a projection of a recorded snapshot only. Preflight,
+rights checks and mutations continue through their existing owner interfaces.

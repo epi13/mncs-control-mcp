@@ -53,5 +53,6 @@ test aggregate_residency_limits() -> (result: TestResult) {
         && r.limits(0).response_bytes == pi.response_bytes
         && large.response_bytes == 8388608 && large.outstanding == 8
         && large.metadata_bytes == 1048576 && large.responses == 512
+        && pi.burst_ms == 0 && large.burst_ms == 3500
         && large.idle_index_bytes == 0 && pi.idle_index_bytes == 0, 99407));
 }

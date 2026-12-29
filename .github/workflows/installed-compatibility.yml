@@ -25,6 +25,25 @@ jobs:
           path: installed
           persist-credentials: false
       - run: cmp native/src/control/residency.mncs installed/src/mncs_control_mcp/resources/residency.mncs
+      - uses: actions/checkout@v4
+        with:
+          repository: epi13/mncs-language-service
+          ref: dec126b46d17efa4900147d7f37fc309575a1200
+          path: language-service
+          sparse-checkout: src/lsp
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: epi13/mncs-environment
+          ref: e12a20e406ba958f8bfda68c9a35722b6eea95fc
+          path: environment
+          sparse-checkout: src/environment
+          persist-credentials: false
+      - run: |
+          resources=installed/src/mncs_control_mcp/resources
+          cmp native/src/control/observation.mncs "$resources/observation.mncs"
+          cmp language-service/src/lsp/context.mncs "$resources/library/lsp/context.mncs"
+          cmp environment/src/environment/ambience.mncs "$resources/library/environment/ambience.mncs"
       - uses: actions/setup-python@v5
         with:
           python-version: "3.13"
