@@ -7,6 +7,7 @@ use mncs.control.mediation.v1 as control;
 use mncs.fabric.foreground.v1 as fabric;
 use mncs.fabric.foreground_wire.v1 as wire;
 use mncs.control.foreground_transport.v1 as adapter;
+use mncs.control.foreground_mcp.v1 as mcp;
 
 fn task() -> (result: route.Task) {
     return route.Task { task_type: [114,117,110,45,97,112,112], project: [109,110,99,115,45,119,114,105,116,101],
@@ -156,4 +157,55 @@ test committed_response_is_exact() -> (result: TestResult) {
         && !adapter.result_matches(raw,done,packet[0..1023],r)
         && !adapter.result_matches(raw,done,alter(packet,1023,0),r)
         && !adapter.result_matches(raw,done,alter(packet,56,1),r),37103));
+}
+
+// Full JSON-RPC frames. Id 17 is a correlation token, not a grant.
+fn call_frame() -> (result: [byte; up_to 1024]) {
+    return [123,34,106,115,111,110,114,112,99,34,58,34,50,46,48,34,44,34,105,100,34,58,49,55,44,34,109,101,116,104,111,100,34,58,34,116,111,111,108,115,47,99,97,108,108,34,44,34,112,97,114,97,109,115,34,58,123,34,110,97,109,101,34,58,34,100,105,115,112,97,116,99,104,95,102,97,98,114,105,99,95,106,111,98,34,44,34,97,114,103,117,109,101,110,116,115,34,58,123,34,112,114,111,106,101,99,116,34,58,34,109,110,99,115,45,119,114,105,116,101,34,44,34,110,111,100,101,34,58,34,99,111,108,108,97,109,111,114,101,48,50,45,119,105,110,100,111,119,115,34,44,34,116,97,115,107,95,116,121,112,101,34,58,34,114,117,110,45,97,112,112,34,44,34,112,97,114,97,109,101,116,101,114,115,34,58,123,34,97,114,116,105,102,97,99,116,95,112,97,116,104,34,58,34,116,101,115,116,115,47,102,105,120,116,117,114,101,115,47,102,111,114,101,103,114,111,117,110,100,47,98,117,110,100,108,101,46,106,115,111,110,34,125,125,125,125];
+}
+
+test mcp_request_and_duplicate_protection() -> (result: TestResult) {
+    let data: [byte; up_to 1024] = call_frame();
+    let e: route.Evidence = evidence();
+    let first: mcp.Reply = mcp.handle(data,e);
+    let send: wire.Send = wire.reserve(e.binding,e.peer,e.now,4);
+    let uncertain: mcp.Reply = mcp.handle(data,route.Evidence { ..e, phase: 1 });
+    let lookup: mcp.Reply = mcp.handle(data,route.Evidence { ..e, phase: 2 });
+    let refused: mcp.Reply = mcp.handle(data,route.Evidence { ..e, owner: false });
+    return from_assertion(equals_bool(true,first.action == 1 && first.stdout.len == 0
+        && send.phase == 5 && first.packet.len == 168 && first.packet == send.body
+        && wire.reserve(e.binding,e.peer,e.now,send.phase).body.len == 0
+        && uncertain.packet.len == 0 && uncertain.stdout.len > 0
+        && lookup.action == 2 && lookup.packet.len == 0 && lookup.stdout.len == 0
+        && refused.action == 0 && refused.packet.len == 0 && refused.stdout.len > 0,37201));
+}
+
+test mcp_rejects_ambiguous_frames() -> (result: TestResult) {
+    let e: route.Evidence = evidence();
+    let repeated: [byte; up_to 1024] = [123,34,106,115,111,110,114,112,99,34,58,34,50,46,48,34,44,34,105,100,34,58,49,55,44,34,105,100,34,58,49,56,44,34,109,101,116,104,111,100,34,58,34,116,111,111,108,115,47,99,97,108,108,34,44,34,112,97,114,97,109,115,34,58,123,34,110,97,109,101,34,58,34,100,105,115,112,97,116,99,104,95,102,97,98,114,105,99,95,106,111,98,34,44,34,97,114,103,117,109,101,110,116,115,34,58,123,34,112,114,111,106,101,99,116,34,58,34,109,110,99,115,45,119,114,105,116,101,34,44,34,110,111,100,101,34,58,34,99,111,108,108,97,109,111,114,101,48,50,45,119,105,110,100,111,119,115,34,44,34,116,97,115,107,95,116,121,112,101,34,58,34,114,117,110,45,97,112,112,34,44,34,112,97,114,97,109,101,116,101,114,115,34,58,123,34,97,114,116,105,102,97,99,116,95,112,97,116,104,34,58,34,116,101,115,116,115,47,102,105,120,116,117,114,101,115,47,102,111,114,101,103,114,111,117,110,100,47,98,117,110,100,108,101,46,106,115,111,110,34,125,125,125,125];
+    let other: [byte; up_to 1024] = [123,34,106,115,111,110,114,112,99,34,58,34,50,46,48,34,44,34,105,100,34,58,49,55,44,34,109,101,116,104,111,100,34,58,34,116,111,111,108,115,47,99,97,108,108,34,44,34,112,97,114,97,109,115,34,58,123,34,110,97,109,101,34,58,34,102,97,98,114,105,99,95,115,116,97,116,117,115,34,44,34,97,114,103,117,109,101,110,116,115,34,58,123,34,112,114,111,106,101,99,116,34,58,34,109,110,99,115,45,119,114,105,116,101,34,44,34,110,111,100,101,34,58,34,99,111,108,108,97,109,111,114,101,48,50,45,119,105,110,100,111,119,115,34,44,34,116,97,115,107,95,116,121,112,101,34,58,34,114,117,110,45,97,112,112,34,44,34,112,97,114,97,109,101,116,101,114,115,34,58,123,34,97,114,116,105,102,97,99,116,95,112,97,116,104,34,58,34,116,101,115,116,115,47,102,105,120,116,117,114,101,115,47,102,111,114,101,103,114,111,117,110,100,47,98,117,110,100,108,101,46,106,115,111,110,34,125,125,125,125];
+    let data: [byte; up_to 1024] = call_frame();
+    return from_assertion(equals_bool(true,mcp.handle(repeated,e).packet.len == 0
+        && mcp.handle(other,e).packet.len == 0
+        && mcp.handle(data[0..data.len-1],e).packet.len == 0
+        && mcp.handle(data,route.Evidence { ..e, request: control.ControlRequest { ..e.request, transport_kind: 1 } }).packet.len == 0
+        && mcp.handle(data,route.Evidence { ..e, command: 5 }).packet.len == 0,37202));
+}
+
+test mcp_completion_requires_verified_result() -> (result: TestResult) {
+    let data: [byte; up_to 1024] = call_frame();
+    let e: route.Evidence = evidence();
+    let done: route.Evidence = route.Evidence { ..e, phase: 2 };
+    let r: fabric.Receipt = fabric.Receipt { job: e.binding.job, lease: 9, authenticated: true,
+        worker: e.peer.name, completed: 1200, exited: true, status: 0, timed_out: false, truncated: false,
+        observation: fixture(), note: [72,101,108,108,111,32,119,111,114,108,100,33] };
+    let packet: [byte; up_to 1024] = wire.response(e.binding,r);
+    let result: mcp.Reply = mcp.finish(data,done,packet,r);
+    let rejected: mcp.Reply = mcp.denied([49,55]);
+    return from_assertion(equals_bool(true,wire.commit(5,100,packet,e.binding,r) == 6
+        && result.packet.len == 0 && result.stdout.len > rejected.stdout.len
+        && result.stdout[0..24] == [123,34,106,115,111,110,114,112,99,34,58,34,50,46,48,34,44,34,105,100,34,58,49,55]
+        && mcp.finish(data,e,packet,r).stdout == rejected.stdout
+        && mcp.finish(data,done,packet,fabric.Receipt { ..r, authenticated: false }).stdout == rejected.stdout
+        && mcp.finish(data,done,alter(packet,1023,0),r).stdout == rejected.stdout,37203));
 }

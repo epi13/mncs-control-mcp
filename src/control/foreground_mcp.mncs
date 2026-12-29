@@ -1,0 +1,159 @@
+mncs 0.19;
+module mncs.control.foreground_mcp.v1;
+
+use mncs.std.json_cursor.v1 as json;
+use mncs.control.foreground.v1 as route;
+use mncs.control.foreground_transport.v1 as adapter;
+use mncs.fabric.foreground.v1 as fabric;
+
+// Handler for one tools/call frame on an initialized MCP session.
+// The host supplies Evidence after exact-effect authorization. Neither
+// JSON-RPC ids nor client metadata are grants. No caller-supplied trust.
+record Frame {
+    state: json.StrictCursor, seen: u64, pending: u64, nested: u64,
+    id_start: u64, id_end: u64, args_start: u64, args_end: u64
+}
+
+fn field(raw: [byte; up_to 1024], depth: byte) -> (result: u64) {
+    if depth == 1 {
+        if raw == [34,106,115,111,110,114,112,99,34] { return 1; }
+        if raw == [34,109,101,116,104,111,100,34] { return 2; }
+        if raw == [34,105,100,34] { return 4; }
+        if raw == [34,112,97,114,97,109,115,34] { return 8; }
+    }
+    if depth == 2 {
+        if raw == [34,110,97,109,101,34] { return 16; }
+        if raw == [34,97,114,103,117,109,101,110,116,115,34] { return 32; }
+        if raw == [34,95,109,101,116,97,34] { return 64; }
+    }
+    return 0;
+}
+
+// Preserve the original quoted string or integer id for the response.
+fn allowed_id(raw: [byte; up_to 1024], kind: byte) -> (result: bool) {
+    if raw.len == 0 || raw.len > 128 { return false; }
+    if kind == 2 { return true; }
+    if kind != 3 || raw.len > 20 { return false; }
+    iterate i up_to 20 carrying ok: bool = true {
+        if i >= raw.len { return ok; }
+        next ok = ok && ((raw[i] >= 48 && raw[i] <= 57) || (i == 0 && raw[i] == 45));
+    }
+    return ok;
+}
+
+fn step(p: Frame, data: [byte; up_to 1024], i: u64) -> (result: Frame) {
+    let s: json.StrictCursor = json.strict_feed_byte(p.state,data[i]);
+    let c: json.Cursor = s.cursor;
+    let bad: Frame = Frame { ..p, seen: 128 };
+    if !c.valid || !s.syntax.valid { return bad; }
+    let n: Frame = Frame { ..p, state: s };
+    // A numeric token and the enclosing delimiter can end on the same byte.
+    if p.nested != 0 {
+        if c.event == 7 && c.depth == 2 {
+            if p.nested == 32 { return Frame { ..n, nested: 0, args_end: i+1 }; }
+            return Frame { ..n, nested: 0 };
+        }
+        return n;
+    }
+    if !c.token_event { return n; }
+    if c.token_kind == 7 {
+        if c.token_depth == 0 && p.seen == 0 { return n; }
+        if p.pending == 8 && c.token_depth == 1 { return Frame { ..n, pending: 0 }; }
+        if p.pending == 32 && c.token_depth == 2 {
+            return Frame { ..n, pending: 0, nested: 32, args_start: i };
+        }
+        if p.pending == 64 && c.token_depth == 2 { return Frame { ..n, pending: 0, nested: 64 }; }
+        return bad;
+    }
+    if c.token_kind == 9 && p.pending == 0 { return n; }
+    let raw: [byte; up_to 1024] = data[c.token_start..c.token_end];
+    if c.token_kind == 1 {
+        let bit: u64 = field(raw,c.token_depth);
+        if bit == 0 || p.pending != 0 || (p.seen & bit) != 0 { return bad; }
+        return Frame { ..n, pending: bit, seen: p.seen | bit };
+    }
+    if p.pending == 4 && allowed_id(raw,c.token_kind) {
+        return Frame { ..n, pending: 0, id_start: c.token_start, id_end: c.token_end };
+    }
+    if (p.pending == 1 && raw == [34,50,46,48,34])
+        || (p.pending == 2 && raw == [34,116,111,111,108,115,47,99,97,108,108,34])
+        || (p.pending == 16 && raw == [34,100,105,115,112,97,116,99,104,95,102,97,98,114,105,99,95,106,111,98,34]) {
+        return Frame { ..n, pending: 0 };
+    }
+    return bad;
+}
+
+fn parse(data: [byte; up_to 1024]) -> (result: Frame) {
+    let initial: Frame = Frame { state: json.strict_init(), seen: 0, pending: 0,
+        nested: 0, id_start: 0, id_end: 0, args_start: 0, args_end: 0 };
+    iterate i up_to 1024 carrying p: Frame = initial {
+        if i >= data.len || p.seen == 128 { return p; }
+        next p = step(p,data,i);
+    }
+    return p;
+}
+
+fn complete(p: Frame) -> (result: bool) {
+    return (p.seen == 63 || p.seen == 127) && p.pending == 0 && p.nested == 0
+        && p.id_end > p.id_start && p.args_end > p.args_start && json.strict_is_complete(p.state);
+}
+
+record Reply {
+    action: u64, packet: [byte; up_to 1024], stdout: [byte; up_to 1024]
+}
+
+// Only fixed JSON suffixes and a syntax-checked id enter stdout.
+fn reply(id: [byte; up_to 1024], suffix: [byte; up_to 1024]) -> (result: Reply) {
+    let prefix: [byte; up_to 1024] = [123,34,106,115,111,110,114,112,99,34,58,34,50,46,48,34,44,34,105,100,34,58];
+    let a: u64 = prefix.len;
+    let end: u64 = a + id.len;
+    let zero: [byte;1024] = [0;1024];
+    if id.len > 128 || suffix.len > 860 { return Reply { action: 0, packet: [], stdout: [] }; }
+    let first: [byte;1024] = copy_span(copy_span(zero,0,prefix,0,a),a,id,0,id.len);
+    let data: [byte;1024] = copy_span(first,end,suffix,0,suffix.len);
+    return Reply { action: 0, packet: [], stdout: data[0..end+suffix.len] };
+}
+
+fn invalid() -> (result: Reply) {
+    // -32600 Invalid Request. No caller text is interpolated.
+    return reply([110,117,108,108],[44,34,101,114,114,111,114,34,58,123,34,99,111,100,101,34,58,45,51,50,54,48,48,44,34,109,101,115,115,97,103,101,34,58,34,73,110,118,97,108,105,100,32,82,101,113,117,101,115,116,34,125,125,10]);
+}
+
+fn denied(id: [byte; up_to 1024]) -> (result: Reply) {
+    return reply(id,[44,34,114,101,115,117,108,116,34,58,123,34,99,111,110,116,101,110,116,34,58,91,123,34,116,121,112,101,34,58,34,116,101,120,116,34,44,34,116,101,120,116,34,58,34,70,111,114,101,103,114,111,117,110,100,32,114,101,113,117,101,115,116,32,114,101,102,117,115,101,100,34,125,93,44,34,105,115,69,114,114,111,114,34,58,116,114,117,101,125,125,10]);
+}
+
+// The transport retains the original frame with its trusted job record.
+// Action 1 submits once, 2 requests a committed receipt, 3 reconciles
+// uncertain delivery. None of these actions implies an editor launch.
+fn handle(data: [byte; up_to 1024], e: route.Evidence) -> (result: Reply) {
+    let p: Frame = parse(data);
+    if !complete(p) { return invalid(); }
+    let id: [byte; up_to 1024] = data[p.id_start..p.id_end];
+    let args: [byte; up_to 1024] = data[p.args_start..p.args_end];
+    if !adapter.valid(args) {
+        return reply(id,[44,34,101,114,114,111,114,34,58,123,34,99,111,100,101,34,58,45,51,50,54,48,50,44,34,109,101,115,115,97,103,101,34,58,34,73,110,118,97,108,105,100,32,112,97,114,97,109,115,34,125,125,10]);
+    }
+    if e.request.transport_kind != 0 || e.command != 8 { return denied(id); }
+    let d: adapter.Dispatch = adapter.dispatch_fabric_job(args,e);
+    if d.action == 0 { return denied(id); }
+    if d.action == 3 {
+        return reply(id,[44,34,114,101,115,117,108,116,34,58,123,34,99,111,110,116,101,110,116,34,58,91,123,34,116,121,112,101,34,58,34,116,101,120,116,34,44,34,116,101,120,116,34,58,34,68,101,108,105,118,101,114,121,32,117,110,107,110,111,119,110,46,32,82,101,99,111,110,99,105,108,101,32,116,104,101,32,111,114,105,103,105,110,97,108,32,106,111,98,32,98,101,102,111,114,101,32,114,101,116,114,121,105,110,103,46,34,125,93,44,34,105,115,69,114,114,111,114,34,58,116,114,117,101,125,125,10]);
+    }
+    return Reply { action: d.action, packet: d.packet, stdout: [] };
+}
+
+// Only trusted transport code can supply a verified receipt, original
+// frame, current grant and durable job binding. The packet is never trust.
+fn finish(data: [byte; up_to 1024], e: route.Evidence,
+          packet: [byte; up_to 1024], r: fabric.Receipt) -> (result: Reply) {
+    let p: Frame = parse(data);
+    if !complete(p) { return invalid(); }
+    let id: [byte; up_to 1024] = data[p.id_start..p.id_end];
+    if e.request.transport_kind != 0 || e.command != 8
+        || !adapter.result_matches(data[p.args_start..p.args_end],e,packet,r) {
+        return denied(id);
+    }
+    // The fixed provider verifies the saved note by independent reopen.
+    return reply(id,[44,34,114,101,115,117,108,116,34,58,123,34,99,111,110,116,101,110,116,34,58,91,123,34,116,121,112,101,34,58,34,116,101,120,116,34,44,34,116,101,120,116,34,58,34,86,101,114,105,102,105,101,100,32,102,111,114,101,103,114,111,117,110,100,32,101,100,105,116,32,111,110,32,99,111,108,108,97,109,111,114,101,48,50,45,119,105,110,100,111,119,115,46,34,125,93,44,34,115,116,114,117,99,116,117,114,101,100,67,111,110,116,101,110,116,34,58,123,34,119,111,114,107,101,114,95,105,100,101,110,116,105,116,121,34,58,34,99,111,108,108,97,109,111,114,101,48,50,45,119,105,110,100,111,119,115,34,44,34,100,105,115,112,111,115,105,116,105,111,110,34,58,34,69,88,69,67,85,84,69,68,34,44,34,101,120,105,116,95,99,111,100,101,34,58,48,44,34,115,97,118,101,100,95,110,111,116,101,34,58,34,72,101,108,108,111,32,119,111,114,108,100,33,34,125,44,34,105,115,69,114,114,111,114,34,58,102,97,108,115,101,125,125,10]);
+}
