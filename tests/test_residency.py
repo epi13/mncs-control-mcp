@@ -315,3 +315,55 @@ def test_promoted_read_needs_original_live_vm():
     assert not _same_provider(pkg, N(state_dir="test"), "session", store)
     reader.session, reader._closed = vm, True
     assert not _same_provider(pkg, N(state_dir="test"), "session", store)
+
+
+def test_view_lease_excludes_changed_source_and_reopens(tmp_path, monkeypatch):
+    from mncs_control_mcp import observation as module
+
+    source = tmp_path / "observation.mncs"
+    source.write_bytes(b"one")
+    root = tmp_path.resolve()
+    instances = []
+
+    class Runtime:
+        def __init__(self, artifact, library, digest):
+            self.closed = False
+            instances.append(self)
+
+        def call(self, function, args):
+            assert not self.closed
+            return function
+
+        def close(self):
+            self.closed = True
+
+    monkeypatch.setattr(module, "_ViewVM", Runtime)
+    for name, value in {"ARTIFACT": str(source.resolve()), "RUNTIME": str(source.resolve()),
+                        "RUNTIME_SHA256": "runtime", "SHA256": "view",
+                        "SOURCE": module._view_identity(root)}.items():
+        monkeypatch.setenv("MNCS_CONTROL_VIEW_" + name, value)
+    try:
+        for _ in range(3):
+            assert module._resident(root, "project", []) == "project"
+        assert len(instances) == 1
+        source.write_bytes(b"two")
+        with pytest.raises(ValueError, match="source changed"):
+            module._resident(root, "project", [])
+        source.write_bytes(b"one")
+        monkeypatch.setenv("MNCS_CONTROL_VIEW_SHA256", "replacement")
+        with pytest.raises(ValueError, match="activation changed"):
+            module._resident(root, "project", [])
+        module.close_view()
+        assert instances[0].closed
+        assert module._resident(root, "project", []) == "project"
+        assert len(instances) == 2
+    finally:
+        module.close_view()
+
+
+def test_view_rejects_unqualified_bytes_before_runtime_load(tmp_path, monkeypatch):
+    from mncs_control_mcp import observation as module
+
+    monkeypatch.setattr(module, "_read", lambda path, limit: b"other")
+    with pytest.raises(ValueError, match="unqualified observation"):
+        module._ViewVM(tmp_path, tmp_path, "wrong")

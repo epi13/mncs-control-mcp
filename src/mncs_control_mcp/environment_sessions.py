@@ -550,6 +550,8 @@ class EnvironmentService:
             self._store_pool.clear()
             self._store_pool_key = None
         self._burst.close()
+        from .observation import close_view
+        close_view()
         for backend in pooled:
             self._close_store_quietly(backend)
         with self._snapshot_meta_lock:

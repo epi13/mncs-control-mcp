@@ -97,6 +97,8 @@ def _decision(work, hashes, valid, count):
 
 def _native(work, function, values):
     root = Path(__file__).resolve(strict=True).with_name("resources")
+    if os.environ.get("MNCS_CONTROL_VIEW_ARTIFACT"):
+        return _resident(root, function, values)
     args = work / "args.json"
     args.write_text(json.dumps(values))
     receipt = _products_for(work, ["call", str(root / "observation.mncs"),
@@ -289,3 +291,115 @@ def claim_page(service, argv):
         return response[0]
     finally:
         store.close()
+
+
+# A single operator-admitted bytecode session. Only typed, grant-free calls
+# with fixed-size inputs and outputs cross this boundary. No client can
+# supply an artifact, library, module name or executable path.
+_vm_lock = threading.Lock()
+_vm = None
+
+
+def _view_identity(root):
+    return _digest([(str(Path(path).relative_to(root)), digest.hex())
+                    for path, digest in _closure(root)]).hex()
+
+
+class _ViewVM:
+    def __init__(self, artifact, library, expected):
+        import ctypes as c
+
+        raw = _read(artifact, 8 << 20)
+        if hashlib.sha256(raw).hexdigest() != expected:
+            raise ValueError("unqualified observation artifact")
+        document = json.loads(raw)
+        if document["status"] != "PASS" or not all(
+            name in document["exports"] for name in ("project", "claim_read", "capability_page")
+        ):
+            raise ValueError("missing native projection entry point")
+        self.identity = document["bytes_sha256"]
+        self.counts = {}
+        with library.open("rb") as stream:
+            if hashlib.file_digest(stream, "sha256").hexdigest() != os.environ.get(
+                    "MNCS_CONTROL_VIEW_RUNTIME_SHA256"):
+                raise ValueError("unqualified embedding runtime")
+        lib = self.lib = c.CDLL(str(library))
+        pointer = c.c_void_p
+        for name, result, args in (
+            ("session_open", pointer, [pointer, c.c_size_t]),
+            ("session_close", None, [pointer]),
+            ("session_call_batch", pointer, [pointer, c.c_char_p]),
+            ("response_text", c.c_char_p, [pointer]),
+            ("response_free", None, [pointer]),
+        ):
+            fn = getattr(lib, "mncs_" + name)
+            fn.restype, fn.argtypes = result, args
+        self.handle = lib.mncs_session_open(raw, len(raw))
+        if not self.handle:
+            raise ValueError("native projection admission failed")
+
+    def close(self):
+        if self.handle:
+            self.lib.mncs_session_close(self.handle)
+            self.handle = None
+
+    def call(self, function, values):
+        if function not in ("project", "claim_read", "capability_page"):
+            raise ValueError("unexpected projection")
+        # Unlike the CLI the embedded ABI requires explicit integer widths.
+        typed = [{"integer": {"type": {"bits": 64, "signed": False},
+                              "value": arg["integer"]["value"]}}
+                 if "integer" in arg else arg for arg in values]
+        request = json.dumps([dict(module="mncs.control.observation.v1",
+            function=function, args=typed, step_budget=600000, grants=[])]).encode()
+        if len(request) > 16384 or not self.handle:
+            raise ValueError("invalid projection request")
+        reply = self.lib.mncs_session_call_batch(self.handle, request)
+        if not reply:
+            raise ValueError("native projection failed")
+        try:
+            data = self.lib.mncs_response_text(reply)
+            if not data or len(data) > 65536:
+                raise ValueError("invalid projection response")
+            call, = json.loads(data)
+        finally:
+            self.lib.mncs_response_free(reply)
+        if call.get("status") != "returned" or len(call["returned"]) != 1:
+            raise ValueError("native projection refused")
+        self.counts[function] = 1 + self.counts.get(function, 0)
+        fields = call["returned"][0]["record"]["fields"]
+        return {k: next(iter(v.values()))["value"] for k, v in fields}, self.identity
+
+
+def _resident(root, function, values):
+    global _vm
+    with _vm_lock:
+        source = _view_identity(root)
+        if source != os.environ.get("MNCS_CONTROL_VIEW_SOURCE"):
+            raise ValueError("projection source changed")
+        path = Path(os.environ["MNCS_CONTROL_VIEW_ARTIFACT"])
+        library = Path(os.environ["MNCS_CONTROL_VIEW_RUNTIME"])
+        if not path.is_absolute() or not library.is_absolute():
+            raise ValueError("absolute installation paths required")
+        key = (path, library, source, os.environ["MNCS_CONTROL_VIEW_RUNTIME_SHA256"],
+               os.environ["MNCS_CONTROL_VIEW_SHA256"])
+        if _vm is None:
+            _vm = key, _ViewVM(path, library, key[-1])
+        if key != _vm[0]:
+            raise ValueError("projection activation changed during service lifetime")
+        return _vm[1].call(function, values)
+
+
+def view_status():
+    with _vm_lock:
+        if _vm is None:
+            return {"resident": False}
+        return {"resident": True, "artifact": _vm[1].identity, "calls": dict(_vm[1].counts)}
+
+
+def close_view():
+    global _vm
+    with _vm_lock:
+        if _vm is not None:
+            _vm[1].close()
+            _vm = None

@@ -414,10 +414,11 @@ class EnvironmentRPCServer:
                 )
             except OSError:
                 available = False
+        from .observation import view_status
         return {
             "provider": "mncs-control-environment-rpc",
             "residency": dict(limits(), replay_bytes=self._request_records.used,
-                              replay_count=len(self._request_records)),
+                              replay_count=len(self._request_records), view=view_status()),
             "available": available,
             "state": "ready" if available else "unavailable",
             "authorization": "per-execution-grant-and-peer-credentials",
