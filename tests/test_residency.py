@@ -99,7 +99,7 @@ def test_native_recorded_page():
     assert page(["--summary","--preflight=x"],snapshot) is None
 
 
-def test_local_stdio_negotiation_and_bounds():
+def test_local_stdio_negotiation_and_bounds(tmp_path):
     import sys
     import json
     import os
@@ -108,7 +108,8 @@ def test_local_stdio_negotiation_and_bounds():
     from mncs_control_mcp import local_environment_mcp as local
     root = str(Path(local.__file__).resolve().parents[1])
     p = subprocess.Popen([sys.executable, "-B", "-m", "mncs_control_mcp.local_environment_mcp"],
-                         env={**os.environ, "PYTHONPATH": root}, stdin=subprocess.PIPE,
+                         env={**os.environ, "PYTHONPATH": root, "HOME": str(tmp_path),
+                              "USERPROFILE": str(tmp_path)}, stdin=subprocess.PIPE,
                          stdout=subprocess.PIPE, text=True)
     def send(method, key=None, **params):
         q = dict(jsonrpc="2.0", method=method, params=params)
