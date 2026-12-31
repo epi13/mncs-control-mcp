@@ -415,8 +415,9 @@ fn main(input: app.ApplicationContext) -> (result: app.ApplicationExit)
     let owner: Credentials = structured_read([99,104,97,110,110,101,108,46,106,115,111,110],[109,110,99,115,46,99,111,110,116,114,111,108,46,99,104,97,110,110,101,108,47,51]);
     let c: mux.Channel = owner.channel;
     if !issue.bound(owner.subject,owner.scope) || !issue.same(owner.subject,owner.subject) || c.session != owner.subject.session { return err; }
-    let user: gate.Client = gate.acquire(ctx,owner.operator_id);
-    if !gate.valid(user) { return app.failure([111,112,101,114,97,116,111,114,32,103,114,97,110,116,32,117,110,97,118,97,105,108,97,98,108,101,10],4); }
+    let project: gate.Client = gate.acquire(ctx,owner.operator_id);
+    if !gate.valid(project) { return app.failure([111,112,101,114,97,116,111,114,32,103,114,97,110,116,32,117,110,97,118,97,105,108,97,98,108,101,10],4); }
+    let user: gate.Client = gate.connect(ctx,project,owner.caller,owner.scope.session,owner.local_project);
     if !gate.matches_caller(user,owner.caller,owner.local_project) { return app.failure([99,97,108,108,101,114,32,100,101,108,101,103,97,116,105,111,110,32,117,110,97,118,97,105,108,97,98,108,101,10],4); }
     let a: proc.ProcessStartResult = attach(ctx,pipes,true);
     if !a.has_handle { return err; }

@@ -9,10 +9,11 @@ use mncs.std.sha256.v1 as sha;
 use mncs.control.issuance.v1 as issue;
 
 // One operator-owned, private local transport per session. The same
-// credentialled transport process must own all three RPC connections.
+// credentialled transport process must own all RPC connections.
 // The grant is opaque and never enters argv, the audit or an MCP frame.
 record Client {
     operator_id: [byte; up_to 64], principal: [byte; up_to 64],
+    parent: [byte; up_to 64], session: [byte; up_to 64],
     token: [byte; up_to 64], grant_id: [byte; up_to 64]
 }
 record Receipt {
@@ -20,7 +21,7 @@ record Receipt {
 }
 
 fn absent() -> (result: Client) {
-    return Client { operator_id: [], principal: [], token: [], grant_id: [] };
+    return Client { operator_id: [], principal: [], parent: [], session: [], token: [], grant_id: [] };
 }
 fn denied() -> (result: Receipt) {
     return Receipt { admission: [], digest: [], accepted: false };
@@ -39,6 +40,12 @@ fn safe(token: [byte; up_to 64]) -> (result: bool) {
     return ok;
 }
 fn valid(c: Client) -> (result: bool) {
+    if c.parent.len == 0 {
+        if c.session.len != 0 { return false; }
+    } else {
+        if !labelled(c.parent,[99,108,105,95],32) || c.parent == c.principal
+            || !labelled(c.session,[115,101,115,95],16) { return false; }
+    }
     return labelled(c.operator_id,[99,116,114,108,95],32) && labelled(c.principal,[99,108,105,95],32)
         && safe(c.token) && c.grant_id.len == 32 && issue.lower_hex(c.grant_id);
 }
@@ -89,7 +96,7 @@ fn bootstrap(reply: [byte; up_to 1024], root: [byte; up_to 64]) -> (result: Clie
     iterate i up_to 1024 carrying state: json.StrictCursor = json.strict_init() {
         if i >= reply.len {
             if !json.strict_is_complete(state) { return absent(); }
-            return Client { operator_id: root, principal: [], token: token, grant_id: id };
+            return Client { operator_id: root, principal: [], parent: [], session: [], token: token, grant_id: id };
         }
         next state = json.strict_feed_byte(state,reply[i]);
     }
@@ -132,6 +139,64 @@ fn acquire(ctx: app.ApplicationContext, root: [byte; up_to 64]) -> (result: Clie
     return identity(c,exchange(ctx,q));
 }
 
+fn issuer(c: Client) -> (result: [byte; up_to 64]) {
+    if c.parent.len == 0 { return c.operator_id; }
+    return c.parent;
+}
+
+// The owner must identify the parent from the authenticated tunnel.
+// Neither the MCP frame nor the request below supplies a parent ID.
+// Acknowledgement is scoped to this freshly issued transport grant.
+fn delegation_request(c: Client, session: [byte; up_to 64]) -> (result: [byte; up_to 1024]) {
+    if !valid(c) || c.parent.len != 0 || !labelled(session,[115,101,115,95],16) { return []; }
+    let p: bw.ByteWriter = bw.append(bw.append(bw.open(),[123,34,115,101,115,115,105,111,110,95,105,100,34,58,34]),session);
+    let q: bw.ByteWriter = bw.append(p,[34,44,34,112,114,111,106,101,99,116,34,58,34,109,110,99,115,45,101,110,118,105,114,111,110,109,101,110,116,34,44,34,116,111,111,108,34,58,34,100,105,115,112,97,116,99,104,95,102,97,98,114,105,99,95,106,111,98,34,44,34,97,99,116,105,111,110,115,34,58,91,34,101,120,101,99,117,116,101,34,93,44,34,97,108,108,111,119,95,119,111,114,107,115,112,97,99,101,95,115,99,111,112,101,34,58,102,97,108,115,101,44,34,97,108,108,111,119,95,110,101,116,119,111,114,107,34,58,102,97,108,115,101,125]);
+    if !q.ok || q.len > 512 { return []; }
+    return request(c,[100,101,108,101,103,97,116,101,95,112,114,111,106,101,99,116],[95,100,101,108,101,103,97,116,101],narrow(q));
+}
+
+fn delegated(c: Client, caller: [byte; up_to 64], session: [byte; up_to 64], reply: [byte; up_to 1024]) -> (result: Client) {
+    if !valid(c) || c.parent.len != 0 || caller == c.principal { return absent(); }
+    let prefix: [byte; up_to 128] = [123,34,111,107,34,58,116,114,117,101,44,34,112,114,111,116,111,99,111,108,34,58,34,109,110,99,115,46,101,110,118,105,114,111,110,109,101,110,116,46,114,112,99,47,50,34,44,34,111,112,101,114,97,116,105,111,110,34,58,34,100,101,108,101,103,97,116,101,95,112,114,111,106,101,99,116,34,44,34,112,114,105,110,99,105,112,97,108,95,105,100,34,58,34];
+    let child: Client = Client { ..c, principal: extract(reply,prefix.len,36), parent: caller, session: session };
+    if !valid(child) || child.principal == c.principal || caller.len == 0 { return absent(); }
+    let g: bw.ByteWriter = bw.append(bw.append(base(child,[100,101,108,101,103,97,116,101,95,112,114,111,106,101,99,116]),[34,103,114,97,110,116,95,105,100,34,58,34]),c.grant_id);
+    let s: bw.ByteWriter = bw.append(bw.append(g,[34,44,34,115,101,115,115,105,111,110,95,105,100,34,58,34]),session);
+    let p: bw.ByteWriter = bw.append(bw.append(s,[34,44,34,100,101,108,101,103,97,116,101,100,95,102,114,111,109,34,58,34]),caller);
+    let end: bw.ByteWriter = bw.append(p,[34,44,34,116,111,111,108,34,58,34,100,105,115,112,97,116,99,104,95,102,97,98,114,105,99,95,106,111,98,34,125,125]);
+    if !end.ok || reply != bw.finish(end) { return absent(); }
+    return child;
+}
+
+// Check the registry independently after the owner rebinds this grant.
+// Reject sibling identities, expanded scopes, revocation and deeper chains.
+fn confirmed(c: Client, reply: [byte; up_to 1024]) -> (result: bool) {
+    if !valid(c) || c.parent.len == 0 { return false; }
+    let p: bw.ByteWriter = bw.append(bw.append(base(c,[112,114,105,110,99,105,112,97,108,95,105,110,102,111]),[34,112,114,105,110,99,105,112,97,108,95,105,100,34,58,34]),c.principal);
+    let root: bw.ByteWriter = bw.append(bw.append(p,[34,44,34,111,112,101,114,97,116,111,114,95,112,114,105,110,99,105,112,97,108,95,105,100,34,58,34]),c.operator_id);
+    let parent: bw.ByteWriter = bw.append(bw.append(root,[34,44,34,100,101,108,101,103,97,116,101,100,95,102,114,111,109,34,58,34]),c.parent);
+    let end: bw.ByteWriter = bw.append(parent,[34,44,34,97,108,108,111,119,101,100,95,112,114,111,106,101,99,116,115,34,58,91,34,109,110,99,115,45,101,110,118,105,114,111,110,109,101,110,116,34,93,44,34,97,108,108,111,119,101,100,95,97,99,116,105,111,110,115,34,58,91,34,101,120,101,99,117,116,101,34,93,44,34,97,108,108,111,119,95,119,111,114,107,115,112,97,99,101,95,115,99,111,112,101,34,58,102,97,108,115,101,44,34,97,108,108,111,119,95,110,101,116,119,111,114,107,34,58,102,97,108,115,101,44,34,100,101,108,101,103,97,116,105,111,110,95,100,101,112,116,104,34,58,50,44,34,114,101,118,111,107,101,100,34,58,102,97,108,115,101,125,125]);
+    return end.ok && reply == bw.finish(end);
+}
+
+fn connect(ctx: app.ApplicationContext, c: Client, caller: [byte; up_to 64], session: [byte; up_to 64], local_project: bool) -> (result: Client)
+    capability transport effect process_run authorized_by transport
+{
+    if !valid(c) || c.parent.len != 0 { return absent(); }
+    if local_project {
+        if caller.len != 0 { return absent(); }
+        return c;
+    }
+    if !labelled(caller,[99,108,105,95],32) || caller == c.principal { return absent(); }
+    let request_bytes: [byte; up_to 1024] = delegation_request(c,session);
+    if request_bytes.len == 0 { return absent(); }
+    let child: Client = delegated(c,caller,session,exchange(ctx,request_bytes));
+    if !valid(child) { return absent(); }
+    let q: [byte; up_to 1024] = request(child,[112,114,105,110,99,105,112,97,108,95,105,110,102,111],[95,99,104,105,108,100],[123,125]);
+    if !confirmed(child,exchange(ctx,q)) { return absent(); }
+    return child;
+}
+
 fn stamp_ok(data: [byte; up_to 1024], pos: u64, now: u64) -> (result: bool) {
     if data.len < pos+14 || data.len > pos+21 { return false; }
     if data[pos+10] != 46 || data[data.len -% 2..data.len] != [125,125] { return false; }
@@ -151,11 +216,12 @@ fn stamp_ok(data: [byte; up_to 1024], pos: u64, now: u64) -> (result: bool) {
 
 fn receipt(c: Client, session: [byte; up_to 64], raw: [byte; up_to 1024], now: u64) -> (result: Receipt) {
     if !valid(c) || !labelled(session,[115,101,115,95],16) { return denied(); }
+    if c.parent.len > 0 && c.session != session { return denied(); }
     let head: bw.ByteWriter = bw.append(base(c,[99,104,101,99,107,95,101,102,102,101,99,116]),[34,97,100,109,105,115,115,105,111,110,95,105,100,34,58,34]);
     let id: [byte; up_to 64] = extract(raw,head.len,28);
     if !labelled(id,[97,100,109,95],24) { return denied(); }
     let p: bw.ByteWriter = bw.append(bw.append(bw.append(head,id),[34,44,34,112,114,105,110,99,105,112,97,108,95,105,100,34,58,34]),c.principal);
-    let d: bw.ByteWriter = bw.append(bw.append(p,[34,44,34,100,101,108,101,103,97,116,101,100,95,102,114,111,109,34,58,34]),c.operator_id);
+    let d: bw.ByteWriter = bw.append(bw.append(p,[34,44,34,100,101,108,101,103,97,116,101,100,95,102,114,111,109,34,58,34]),issuer(c));
     let s: bw.ByteWriter = bw.append(bw.append(d,[34,44,34,115,101,115,115,105,111,110,95,105,100,34,58,34]),session);
     let evidence: bw.ByteWriter = bw.append(s,[34,44,34,116,111,111,108,34,58,34,100,105,115,112,97,116,99,104,95,102,97,98,114,105,99,95,106,111,98,34,44,34,97,99,116,105,111,110,34,58,34,101,120,101,99,117,116,101,34,44,34,100,111,109,97,105,110,34,58,34,102,97,98,114,105,99,34,44,34,114,101,115,111,117,114,99,101,34,58,34,114,101,112,111,58,109,110,99,115,45,101,110,118,105,114,111,110,109,101,110,116,58,100,105,115,112,97,116,99,104,95,102,97,98,114,105,99,95,106,111,98,34,44,34,112,114,111,106,101,99,116,34,58,34,109,110,99,115,45,101,110,118,105,114,111,110,109,101,110,116,34,44,34,115,99,111,112,101,34,58,34,112,114,111,106,101,99,116,34,44,34,110,101,116,119,111,114,107,34,58,102,97,108,115,101,44,34,118,101,114,100,105,99,116,34,58,34,97,108,108,111,119,34,44,34,114,101,108,97,116,105,111,110,97,108,95,111,117,116,99,111,109,101,34,58,34,80,114,111,99,101,101,100,34,44,34,101,118,105,100,101,110,99,101,95,100,105,103,101,115,116,34,58,34,115,104,97,50,53,54,58]);
     let digest: [byte; up_to 64] = extract(raw,evidence.len,64);
@@ -174,6 +240,7 @@ fn check(ctx: app.ApplicationContext, c: Client, session: [byte; up_to 64], job:
     effect clock_read authorized_by service_clock
 {
     if !valid(c) || !labelled(session,[115,101,115,95],16) || node.len == 0 { return denied(); }
+    if c.parent.len > 0 && c.session != session { return denied(); }
     iterate i up_to 64 carrying good: bool = true {
         if i < node.len {
             let ch: byte = node[i];
@@ -205,7 +272,7 @@ fn audit(c: Client, r: Receipt, line: [byte; up_to 1024]) -> (result: [byte; up_
     if line[line.len -% 2..line.len] != [125,10] { return []; }
     let a: bw.ByteWriter = bw.append(bw.open(),line[0..line.len -% 2]);
     let p: bw.ByteWriter = bw.append(bw.append(a,[44,34,112,114,105,110,99,105,112,97,108,95,105,100,34,58,34]),c.principal);
-    let d: bw.ByteWriter = bw.append(bw.append(p,[34,44,34,100,101,108,101,103,97,116,101,100,95,102,114,111,109,34,58,34]),c.operator_id);
+    let d: bw.ByteWriter = bw.append(bw.append(p,[34,44,34,100,101,108,101,103,97,116,101,100,95,102,114,111,109,34,58,34]),issuer(c));
     let id: bw.ByteWriter = bw.append(bw.append(d,[34,44,34,97,100,109,105,115,115,105,111,110,95,105,100,34,58,34]),r.admission);
     let h: bw.ByteWriter = bw.append(bw.append(id,[34,44,34,97,100,109,105,115,115,105,111,110,95,100,105,103,101,115,116,34,58,34,115,104,97,50,53,54,58]),r.digest);
     return bw.finish(bw.append(h,[34,125,10]));
@@ -215,6 +282,6 @@ fn audit(c: Client, r: Receipt, line: [byte; up_to 1024]) -> (result: [byte; up_
 // unrelated connected MCP caller. Never adopt that caller's session.
 fn matches_caller(c: Client, expected: [byte; up_to 64], local_project: bool) -> (result: bool) {
     if !valid(c) { return false; }
-    if local_project { return expected.len == 0; }
-    return labelled(expected,[99,108,105,95],32) && expected == c.principal;
+    if local_project { return expected.len == 0 && c.parent.len == 0; }
+    return labelled(expected,[99,108,105,95],32) && expected == c.parent;
 }
