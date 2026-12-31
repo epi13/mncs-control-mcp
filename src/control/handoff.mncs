@@ -1,0 +1,220 @@
+mncs 0.19;
+module mncs.control.handoff.v1;
+
+use mncs.std.application.v1 as app;
+use mncs.std.process.v1 as proc;
+use mncs.std.byte_writer.v1 as bw;
+use mncs.std.json_cursor.v1 as json;
+use mncs.std.sha256.v1 as sha;
+use mncs.control.issuance.v1 as issue;
+
+// One operator-owned, private local transport per session. The same
+// credentialled transport process must own all three RPC connections.
+// The grant is opaque and never enters argv, the audit or an MCP frame.
+record Client {
+    operator_id: [byte; up_to 64], principal: [byte; up_to 64],
+    token: [byte; up_to 64], grant_id: [byte; up_to 64]
+}
+record Receipt {
+    admission: [byte; up_to 64], digest: [byte; up_to 64], accepted: bool
+}
+
+fn absent() -> (result: Client) {
+    return Client { operator_id: [], principal: [], token: [], grant_id: [] };
+}
+fn denied() -> (result: Receipt) {
+    return Receipt { admission: [], digest: [], accepted: false };
+}
+fn labelled(value: [byte; up_to 64], prefix: [byte; up_to 8], size: u64) -> (result: bool) {
+    if value.len != prefix.len+size { return false; }
+    return value[0..prefix.len] == prefix && issue.lower_hex(value[prefix.len..value.len]);
+}
+fn safe(token: [byte; up_to 64]) -> (result: bool) {
+    if token.len != 43 { return false; }
+    iterate i up_to 43 carrying ok: bool = true {
+        let c: byte = token[i];
+        next ok = ok && ((c >= 65 && c <= 90) || (c >= 97 && c <= 122)
+            || (c >= 48 && c <= 57) || c == 45 || c == 95);
+    }
+    return ok;
+}
+fn valid(c: Client) -> (result: bool) {
+    return labelled(c.operator_id,[99,116,114,108,95],32) && labelled(c.principal,[99,108,105,95],32)
+        && safe(c.token) && c.grant_id.len == 32 && issue.lower_hex(c.grant_id);
+}
+fn frame(data: [byte; up_to 1024]) -> (result: [byte; up_to 1024]) {
+    if data.len == 0 || data.len > 1020 { return []; }
+    let head: [byte;4] = [0,0,(data.len/256) as byte,(data.len%256) as byte];
+    return bw.finish(bw.append(bw.append(bw.open(),head),data));
+}
+fn body(data: [byte; up_to 1024]) -> (result: [byte; up_to 1024]) {
+    if data.len < 6 { return []; }
+    if data[0] != 0 || data[1] != 0 || (data[2] as u64)*256+(data[3] as u64)+4 != data.len { return []; }
+    return data[4..data.len];
+}
+fn exchange(ctx: app.ApplicationContext, data: [byte; up_to 1024]) -> (result: [byte; up_to 1024])
+    capability transport effect process_run authorized_by transport
+{
+    let packet: [byte; up_to 1024] = frame(data);
+    if packet.len == 0 { return []; }
+    let path: proc.EnvironmentEntry = proc.EnvironmentEntry { key: ctx.environment[0].key, value: ctx.environment[0].value };
+    let req: proc.ProcessRequest = proc.ProcessRequest {
+        program: [115,111,99,97,116], argv: [[45,116,50,48],[83,84,68,73,79],[85,78,73,88,45,67,79,78,78,69,67,84,58,111,119,110,101,114,46,115,111,99,107,44,115,104,117,116,45,110,111,110,101]], argv_count: 3,
+        current_dir: ctx.current_dir, environment: [path], environment_count: 1,
+        resources: proc.ProcessResourceEnvelope { memory_high_bytes: 0, memory_max_bytes: 0, swap_max_bytes: 0, has_swap_max: false, process_max: 0 },
+        stdin: packet, stdin_chunks: [], stdin_chunk_count: 0, stdout_limit: 1024, stderr_limit: 1024, deadline_ms: 22000
+    };
+    let r: proc.ProcessResult = process_run(req);
+    if r.timed_out || r.stdout_truncated || r.stderr_truncated || !r.success
+        || !r.has_exit_code || r.exit_code != 0 || r.stderr.len != 0 { return []; }
+    return body(r.stdout);
+}
+
+fn extract(data: [byte; up_to 1024], at: u64, count: u64) -> (result: [byte; up_to 64]) {
+    if at > data.len || count > 64 || at+count > data.len { return []; }
+    let zero: [byte;64] = [0;64];
+    let bytes: [byte;64] = copy_span(zero,0,data,at,count);
+    return bytes[0..count];
+}
+
+fn bootstrap(reply: [byte; up_to 1024], root: [byte; up_to 64]) -> (result: Client) {
+    let start: [byte; up_to 128] = [123,34,111,107,34,58,116,114,117,101,44,34,114,101,115,117,108,116,34,58,123,34,103,114,97,110,116,34,58,34];
+    let token: [byte; up_to 64] = extract(reply,start.len,43);
+    let middle: bw.ByteWriter = bw.append(bw.append(bw.append(bw.open(),start),token),[34,44,34,103,114,97,110,116,95,105,100,34,58,34]);
+    let id: [byte; up_to 64] = extract(reply,middle.len,32);
+    let expected: bw.ByteWriter = bw.append(bw.append(middle,id),[34,44,34,112,114,111,106,101,99,116,34,58,34,109,110,99,115,45,101,110,118,105,114,111,110,109,101,110,116,34,44,34,114,101,112,111,115,105,116,111,114,121,95,105,100,101,110,116,105,116,121,34,58,34,109,110,99,115,45,101,110,118,105,114,111,110,109,101,110,116,34,44,34,119,111,114,107,105,110,103,95,100,105,114,101,99,116,111,114,121,34,58,34]);
+    if !safe(token) || !labelled(root,[99,116,114,108,95],32) || id.len != 32 || !issue.lower_hex(id)
+        || !expected.ok || expected.len >= reply.len { return absent(); }
+    if reply[0..expected.len] != bw.finish(expected) { return absent(); }
+    iterate i up_to 1024 carrying state: json.StrictCursor = json.strict_init() {
+        if i >= reply.len {
+            if !json.strict_is_complete(state) { return absent(); }
+            return Client { operator_id: root, principal: [], token: token, grant_id: id };
+        }
+        next state = json.strict_feed_byte(state,reply[i]);
+    }
+    return absent();
+}
+
+fn request(c: Client, op: [byte; up_to 64], suffix: [byte; up_to 64], params: [byte; up_to 512]) -> (result: [byte; up_to 1024]) {
+    if !safe(c.token) || c.grant_id.len != 32 || !issue.lower_hex(c.grant_id) || suffix.len > 40 { return []; }
+    let a: bw.ByteWriter = bw.append(bw.append(bw.open(),[123,34,112,114,111,116,111,99,111,108,34,58,34,109,110,99,115,46,101,110,118,105,114,111,110,109,101,110,116,46,114,112,99,47,50,34,44,34,103,114,97,110,116,34,58,34]),c.token);
+    let id: bw.ByteWriter = bw.append(bw.append(bw.append(a,[34,44,34,114,101,113,117,101,115,116,95,105,100,34,58,34,114,101,113,95]),c.grant_id),suffix);
+    let key: bw.ByteWriter = bw.append(bw.append(id,[34,44,34,111,112,101,114,97,116,105,111,110,34,58,34]),op);
+    return bw.finish(bw.put(bw.append(bw.append(key,[34,44,34,112,97,114,97,109,115,34,58]),params),125));
+}
+
+fn base(c: Client, op: [byte; up_to 64]) -> (result: bw.ByteWriter) {
+    let a: bw.ByteWriter = bw.append(bw.append(bw.open(),[123,34,111,107,34,58,116,114,117,101,44,34,112,114,111,116,111,99,111,108,34,58,34,109,110,99,115,46,101,110,118,105,114,111,110,109,101,110,116,46,114,112,99,47,50,34,44,34,111,112,101,114,97,116,105,111,110,34,58,34]),op);
+    let p: bw.ByteWriter = bw.append(bw.append(a,[34,44,34,112,114,105,110,99,105,112,97,108,95,105,100,34,58,34]),c.principal);
+    return bw.append(bw.append(bw.append(p,[34,44,34,111,112,101,114,97,116,111,114,95,112,114,105,110,99,105,112,97,108,95,105,100,34,58,34]),c.operator_id),[34,44,34,114,101,115,117,108,116,34,58,123]);
+}
+
+fn identity(c: Client, reply: [byte; up_to 1024]) -> (result: Client) {
+    let prefix: [byte; up_to 128] = [123,34,111,107,34,58,116,114,117,101,44,34,112,114,111,116,111,99,111,108,34,58,34,109,110,99,115,46,101,110,118,105,114,111,110,109,101,110,116,46,114,112,99,47,50,34,44,34,111,112,101,114,97,116,105,111,110,34,58,34,112,114,105,110,99,105,112,97,108,95,105,110,102,111,34,44,34,112,114,105,110,99,105,112,97,108,95,105,100,34,58,34];
+    let who: Client = Client { ..c, principal: extract(reply,prefix.len,36) };
+    if !valid(who) { return absent(); }
+    let p: bw.ByteWriter = bw.append(bw.append(base(who,[112,114,105,110,99,105,112,97,108,95,105,110,102,111]),[34,112,114,105,110,99,105,112,97,108,95,105,100,34,58,34]),who.principal);
+    let root: bw.ByteWriter = bw.append(bw.append(p,[34,44,34,111,112,101,114,97,116,111,114,95,112,114,105,110,99,105,112,97,108,95,105,100,34,58,34]),who.operator_id);
+    let delegated: bw.ByteWriter = bw.append(bw.append(root,[34,44,34,100,101,108,101,103,97,116,101,100,95,102,114,111,109,34,58,34]),who.operator_id);
+    let actual: bw.ByteWriter = bw.append(delegated,[34,44,34,97,108,108,111,119,101,100,95,112,114,111,106,101,99,116,115,34,58,91,34,109,110,99,115,45,101,110,118,105,114,111,110,109,101,110,116,34,93,44,34,97,108,108,111,119,101,100,95,97,99,116,105,111,110,115,34,58,91,34,100,101,108,101,116,101,34,44,34,101,120,101,99,117,116,101,34,44,34,109,101,114,103,101,34,44,34,109,117,116,97,116,101,34,44,34,112,117,98,108,105,115,104,34,44,34,114,101,97,100,34,44,34,119,114,105,116,101,34,93,44,34,97,108,108,111,119,95,119,111,114,107,115,112,97,99,101,95,115,99,111,112,101,34,58,102,97,108,115,101,44,34,97,108,108,111,119,95,110,101,116,119,111,114,107,34,58,102,97,108,115,101,44,34,100,101,108,101,103,97,116,105,111,110,95,100,101,112,116,104,34,58,49,44,34,114,101,118,111,107,101,100,34,58,102,97,108,115,101,125,125]);
+    if !actual.ok || reply != bw.finish(actual) { return absent(); }
+    return who;
+}
+
+fn acquire(ctx: app.ApplicationContext, root: [byte; up_to 64]) -> (result: Client)
+    capability transport effect process_run authorized_by transport
+{
+    let initial: [byte; up_to 1024] = exchange(ctx,[123,34,97,99,116,105,111,110,34,58,34,108,111,99,97,108,45,112,114,111,106,101,99,116,45,103,114,97,110,116,34,44,34,112,114,111,106,101,99,116,34,58,34,109,110,99,115,45,101,110,118,105,114,111,110,109,101,110,116,34,44,34,99,119,100,34,58,34,34,125]);
+    let c: Client = bootstrap(initial,root);
+    if !safe(c.token) { return absent(); }
+    let q: [byte; up_to 1024] = request(c,[112,114,105,110,99,105,112,97,108,95,105,110,102,111],[95,112,114,105,110,99,105,112,97,108],[123,125]);
+    return identity(c,exchange(ctx,q));
+}
+
+fn stamp_ok(data: [byte; up_to 1024], pos: u64, now: u64) -> (result: bool) {
+    if data.len < pos+14 || data.len > pos+21 { return false; }
+    if data[pos+10] != 46 || data[data.len -% 2..data.len] != [125,125] { return false; }
+    iterate i up_to 10 carrying n: u64 = 0 {
+        let x: byte = data[pos+i];
+        if x < 48 || x > 57 { return false; }
+        next n = n*10+((x as u64) -% 48);
+    }
+    if n > now || now -% n > 25 { return false; }
+    iterate j up_to 8 carrying good: bool = true {
+        if pos+11+j >= data.len -% 2 { return good; }
+        let c: byte = data[pos+11+j];
+        next good = good && c >= 48 && c <= 57;
+    }
+    return good;
+}
+
+fn receipt(c: Client, session: [byte; up_to 64], raw: [byte; up_to 1024], now: u64) -> (result: Receipt) {
+    if !valid(c) || !labelled(session,[115,101,115,95],16) { return denied(); }
+    let head: bw.ByteWriter = bw.append(base(c,[99,104,101,99,107,95,101,102,102,101,99,116]),[34,97,100,109,105,115,115,105,111,110,95,105,100,34,58,34]);
+    let id: [byte; up_to 64] = extract(raw,head.len,28);
+    if !labelled(id,[97,100,109,95],24) { return denied(); }
+    let p: bw.ByteWriter = bw.append(bw.append(bw.append(head,id),[34,44,34,112,114,105,110,99,105,112,97,108,95,105,100,34,58,34]),c.principal);
+    let d: bw.ByteWriter = bw.append(bw.append(p,[34,44,34,100,101,108,101,103,97,116,101,100,95,102,114,111,109,34,58,34]),c.operator_id);
+    let s: bw.ByteWriter = bw.append(bw.append(d,[34,44,34,115,101,115,115,105,111,110,95,105,100,34,58,34]),session);
+    let evidence: bw.ByteWriter = bw.append(s,[34,44,34,116,111,111,108,34,58,34,100,105,115,112,97,116,99,104,95,102,97,98,114,105,99,95,106,111,98,34,44,34,97,99,116,105,111,110,34,58,34,101,120,101,99,117,116,101,34,44,34,100,111,109,97,105,110,34,58,34,102,97,98,114,105,99,34,44,34,114,101,115,111,117,114,99,101,34,58,34,114,101,112,111,58,109,110,99,115,45,101,110,118,105,114,111,110,109,101,110,116,58,100,105,115,112,97,116,99,104,95,102,97,98,114,105,99,95,106,111,98,34,44,34,112,114,111,106,101,99,116,34,58,34,109,110,99,115,45,101,110,118,105,114,111,110,109,101,110,116,34,44,34,115,99,111,112,101,34,58,34,112,114,111,106,101,99,116,34,44,34,110,101,116,119,111,114,107,34,58,102,97,108,115,101,44,34,118,101,114,100,105,99,116,34,58,34,97,108,108,111,119,34,44,34,114,101,108,97,116,105,111,110,97,108,95,111,117,116,99,111,109,101,34,58,34,80,114,111,99,101,101,100,34,44,34,101,118,105,100,101,110,99,101,95,100,105,103,101,115,116,34,58,34,115,104,97,50,53,54,58]);
+    let digest: [byte; up_to 64] = extract(raw,evidence.len,64);
+    if digest.len != 64 || !issue.lower_hex(digest) { return denied(); }
+    let end: bw.ByteWriter = bw.append(bw.append(evidence,digest),[34,44,34,97,100,109,105,116,116,101,100,95,97,116,34,58]);
+    if !end.ok || end.len >= raw.len { return denied(); }
+    if raw[0..end.len] != bw.finish(end) || !stamp_ok(raw,end.len,now) { return denied(); }
+    return Receipt { admission: id, digest: digest, accepted: true };
+}
+
+// The provider admits the project-scoped Fabric operation. It grants no
+// general network access. The authorized controller alone owns remote TLS.
+fn check(ctx: app.ApplicationContext, c: Client, session: [byte; up_to 64], job: [byte;32], digest: [byte;32], node: [byte; up_to 64], ms: u64) -> (result: Receipt)
+    capability transport capability service_clock
+    effect process_run authorized_by transport
+    effect clock_read authorized_by service_clock
+{
+    if !valid(c) || !labelled(session,[115,101,115,95],16) || node.len == 0 { return denied(); }
+    iterate i up_to 64 carrying good: bool = true {
+        if i < node.len {
+            let ch: byte = node[i];
+            if !(ch == 45 || (ch >= 48 && ch <= 57) || (ch >= 97 && ch <= 122)) { return denied(); }
+        }
+        next good = good;
+    }
+    let a: bw.ByteWriter = bw.append(bw.append(bw.open(),[123,34,116,111,111,108,34,58,34,100,105,115,112,97,116,99,104,95,102,97,98,114,105,99,95,106,111,98,34,44,34,115,101,115,115,105,111,110,95,105,100,34,58,34]),session);
+    let n: bw.ByteWriter = bw.append(bw.append(a,[34,44,34,109,101,116,97,100,97,116,97,34,58,123,34,112,114,111,106,101,99,116,34,58,34,109,110,99,115,45,101,110,118,105,114,111,110,109,101,110,116,34,44,34,116,97,115,107,95,116,121,112,101,34,58,34,109,110,99,115,45,103,101,110,49,48,34,44,34,110,111,100,101,34,58,34]),node);
+    let j: bw.ByteWriter = bw.append(bw.append(n,[34,44,34,106,111,98,95,105,100,34,58,34]),issue.hex(job));
+    let f: bw.ByteWriter = bw.append(bw.append(j,[34,44,34,102,114,97,109,101,95,115,104,97,50,53,54,34,58,34]),issue.hex(digest));
+    let params: bw.ByteWriter = bw.append(f,[34,44,34,97,114,116,105,102,97,99,116,95,112,97,116,104,34,58,34,116,97,114,103,101,116,47,104,105,115,116,111,114,121,51,50,45,118,49,34,125,125]);
+    if !params.ok || params.len > 512 { return denied(); }
+    let suffix: bw.ByteWriter = bw.put_u64(bw.put(bw.open(),95),ms);
+    let q: [byte; up_to 1024] = request(c,[99,104,101,99,107,95,101,102,102,101,99,116],extract(bw.finish(suffix),0,suffix.len),narrow(params));
+    let r: [byte; up_to 1024] = exchange(ctx,q);
+    return receipt(c,session,r,clock_read()/1000);
+}
+
+fn narrow(w: bw.ByteWriter) -> (result: [byte; up_to 512]) {
+    if !w.ok || w.len > 512 { return []; }
+    let zero: [byte;512] = [0;512];
+    let out: [byte;512] = copy_span(zero,0,w.bytes,0,w.len);
+    return out[0..w.len];
+}
+
+fn audit(c: Client, r: Receipt, line: [byte; up_to 1024]) -> (result: [byte; up_to 1024]) {
+    if !valid(c) || !r.accepted || line.len < 2 { return []; }
+    if line[line.len -% 2..line.len] != [125,10] { return []; }
+    let a: bw.ByteWriter = bw.append(bw.open(),line[0..line.len -% 2]);
+    let p: bw.ByteWriter = bw.append(bw.append(a,[44,34,112,114,105,110,99,105,112,97,108,95,105,100,34,58,34]),c.principal);
+    let d: bw.ByteWriter = bw.append(bw.append(p,[34,44,34,100,101,108,101,103,97,116,101,100,95,102,114,111,109,34,58,34]),c.operator_id);
+    let id: bw.ByteWriter = bw.append(bw.append(d,[34,44,34,97,100,109,105,115,115,105,111,110,95,105,100,34,58,34]),r.admission);
+    let h: bw.ByteWriter = bw.append(bw.append(id,[34,44,34,97,100,109,105,115,115,105,111,110,95,100,105,103,101,115,116,34,58,34,115,104,97,50,53,54,58]),r.digest);
+    return bw.finish(bw.append(h,[34,125,10]));
+}
+
+// An operator-issued local project identity is not a delegation from an
+// unrelated connected MCP caller. Never adopt that caller's session.
+fn matches_caller(c: Client, expected: [byte; up_to 64], local_project: bool) -> (result: bool) {
+    if !valid(c) { return false; }
+    if local_project { return expected.len == 0; }
+    return labelled(expected,[99,108,105,95],32) && expected == c.principal;
+}

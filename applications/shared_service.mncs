@@ -11,10 +11,11 @@ use mncs.control.mediation.v1 as control;
 use mncs.control.foreground_mcp.v1 as mcp;
 
 use mncs.control.issuance.v1 as issue;
+use mncs.control.handoff.v1 as gate;
 use mncs.platform.fs_durable.v1 as fs;
 
-record Credentials { channel: mux.Channel, subject: issue.Identity, scope: issue.Scope }
-record Link { pipes: bool, client: proc.ProcessHandle, backend: proc.ProcessHandle, channel: mux.Channel, subject: issue.Identity, scope: issue.Scope }
+record Credentials { local_project: bool, caller: [byte; up_to 64], operator_id: [byte; up_to 64], channel: mux.Channel, subject: issue.Identity, scope: issue.Scope }
+record Link { owner: gate.Client, pipes: bool, client: proc.ProcessHandle, backend: proc.ProcessHandle, channel: mux.Channel, subject: issue.Identity, scope: issue.Scope }
 
 fn attach(ctx: app.ApplicationContext, pipes: bool, client: bool) -> (result: proc.ProcessStartResult)
     capability transport effect process_run authorized_by transport
@@ -182,21 +183,28 @@ fn deliver(ctx: app.ApplicationContext, l: Link, s: mux.Session, raw: [byte; up_
         if !forward(ctx,l,true,denied.stdout) { return bad; }
         return s;
     }
-    if !append_audit(ctx,issue.event(l.subject,job,digest,1,start)) { return bad; }
     let lease: bool = owner_allows(ctx,l);
+    if !lease {
+        if !append_audit(ctx,issue.event(l.subject,job,digest,2,clock_read())) { return bad; }
+        if !forward(ctx,l,true,denied.stdout) { return bad; }
+        return s;
+    }
+    let admission: gate.Receipt = gate.check(ctx,l.owner,l.scope.session,job,digest,p.evidence.target.node,clock_read());
     let check: issue.Permit = read_owner();
     let now: u64 = clock_read();
     let fresh: mcp.Reply = issue.issue(l.subject,s,check,raw,now/1000);
-    if !lease || now < start || fresh.action != 1 || fresh.packet != d.packet || check.observed != p.observed {
+    if !admission.accepted || now < start || fresh.action != 1 || fresh.packet != d.packet || check.observed != p.observed {
         if !append_audit(ctx,issue.event(l.subject,job,digest,2,now)) { return bad; }
         if !forward(ctx,l,true,denied.stdout) { return bad; }
         return s;
     }
+    let event: [byte; up_to 1024] = gate.audit(l.owner,admission,issue.event(l.subject,job,digest,1,now));
+    if !append_audit(ctx,event) { return bad; }
     let e: history.Evidence = history.Evidence { ..check.evidence, now: now/1000 };
     let frame: app.ApplicationContext = app.ApplicationContext { ..ctx, environment: ctx.environment[0..2], environment_count: 2, stdin: raw };
     let outcome: history.Outcome = history.observe(frame,e,fresh,now);
     let phase: u64 = select(outcome.verified,3,4);
-    if !append_audit(ctx,issue.event(l.subject,job,digest,phase,clock_read())) { return bad; }
+    if !append_audit(ctx,gate.audit(l.owner,admission,issue.event(l.subject,job,digest,phase,clock_read()))) { return bad; }
     if outcome.result.exit_code != 0 || outcome.result.stdout.len == 0 || outcome.result.stderr.len != 0 { return bad; }
     if !forward(ctx,l,true,outcome.result.stdout) { return bad; }
     return s;
@@ -404,9 +412,12 @@ fn main(input: app.ApplicationContext) -> (result: app.ApplicationExit)
     if !app.context_is_bounded(ctx) || ctx.environment_count != 3 || ctx.stdin.len != 0 || ctx.argv_count > 1 { return err; }
     let pipes: bool = ctx.argv_count == 1;
     if pipes { if ctx.argv[0] != [112,105,112,101,115] { return err; } }
-    let owner: Credentials = structured_read([99,104,97,110,110,101,108,46,106,115,111,110],[109,110,99,115,46,99,111,110,116,114,111,108,46,99,104,97,110,110,101,108,47,50]);
+    let owner: Credentials = structured_read([99,104,97,110,110,101,108,46,106,115,111,110],[109,110,99,115,46,99,111,110,116,114,111,108,46,99,104,97,110,110,101,108,47,51]);
     let c: mux.Channel = owner.channel;
     if !issue.bound(owner.subject,owner.scope) || !issue.same(owner.subject,owner.subject) || c.session != owner.subject.session { return err; }
+    let user: gate.Client = gate.acquire(ctx,owner.operator_id);
+    if !gate.valid(user) { return app.failure([111,112,101,114,97,116,111,114,32,103,114,97,110,116,32,117,110,97,118,97,105,108,97,98,108,101,10],4); }
+    if !gate.matches_caller(user,owner.caller,owner.local_project) { return app.failure([99,97,108,108,101,114,32,100,101,108,101,103,97,116,105,111,110,32,117,110,97,118,97,105,108,97,98,108,101,10],4); }
     let a: proc.ProcessStartResult = attach(ctx,pipes,true);
     if !a.has_handle { return err; }
     let b: proc.ProcessStartResult = attach(ctx,pipes,false);
@@ -414,7 +425,7 @@ fn main(input: app.ApplicationContext) -> (result: app.ApplicationExit)
         let closed: bool = stop(a.handle);
         return err;
     }
-    let x: Pump = run(ctx,Link { pipes: pipes, client: a.handle, backend: b.handle, channel: c, subject: owner.subject, scope: owner.scope });
+    let x: Pump = run(ctx,Link { owner: user, pipes: pipes, client: a.handle, backend: b.handle, channel: c, subject: owner.subject, scope: owner.scope });
     let ok: bool = x.rx.state.closed && x.rx.state.accepted && x.rx.state.ready && !x.rx.state.failed;
     let left: bool = stop(x.link.client);
     let right: bool = stop(x.link.backend);

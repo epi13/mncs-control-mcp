@@ -117,6 +117,7 @@ fn observe(ctx: app.ApplicationContext, e: Evidence, d: mcp.Reply, now: u64) -> 
     }
     let t: hist.Target = e.target;
     let endpoint: link.Endpoint = structured_read([101,110,100,112,111,105,110,116,46,106,115,111,110],[109,110,99,115,46,102,97,98,114,105,99,46,104,105,115,116,111,114,121,45,101,110,100,112,111,105,110,116,47,49]);
+    if endpoint.address[0] != 127 || endpoint.address[1] != 0 || endpoint.address[2] != 0 || endpoint.address[3] != 1 { return Outcome { result: app.failure([108,111,99,97,108,32,99,111,110,116,114,111,108,108,101,114,32,114,101,113,117,105,114,101,100,10],4), verified: false }; }
     let data: [byte; up_to 1024] = link.send(ctx,endpoint,true,d.packet,hist.remaining(t,now));
     let end: u64 = clock_read();
     if end < now || !link.matches(data,d.packet,t,end/1000) {
