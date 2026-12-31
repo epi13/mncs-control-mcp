@@ -2,8 +2,10 @@ mncs 0.19;
 module control_mcp.launcher;
 use mncs.std.application.v1 as app;
 
-// The runtime accepts only names present in the fixed suite table.
+// With no selector the authenticated host delivers one original tool call.
+// The runtime accepts only names present in the fixed route table.
 fn main(ctx: ApplicationContext) -> (result: ApplicationExit) {
+    if ctx.argv_count == 0 { return app.success([100,101,102,97,117,108,116]); }
     if ctx.argv_count != 1 {
         return app.failure([115,117,105,116,101,32,114,101,113,117,105,114,101,100,10], 2);
     }

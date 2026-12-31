@@ -2,6 +2,7 @@ mncs 0.19;
 module mncs.control.foreground_mcp.v1;
 
 use mncs.std.json_cursor.v1 as json;
+use mncs.std.sha256.v1 as sha;
 use mncs.control.foreground.v1 as route;
 use mncs.control.foreground_transport.v1 as adapter;
 use mncs.fabric.foreground.v1 as fabric;
@@ -156,4 +157,11 @@ fn finish(data: [byte; up_to 1024], e: route.Evidence,
     }
     // The fixed provider verifies the saved note by independent reopen.
     return reply(id,[44,34,114,101,115,117,108,116,34,58,123,34,99,111,110,116,101,110,116,34,58,91,123,34,116,121,112,101,34,58,34,116,101,120,116,34,44,34,116,101,120,116,34,58,34,86,101,114,105,102,105,101,100,32,102,111,114,101,103,114,111,117,110,100,32,101,100,105,116,32,111,110,32,99,111,108,108,97,109,111,114,101,48,50,45,119,105,110,100,111,119,115,46,34,125,93,44,34,115,116,114,117,99,116,117,114,101,100,67,111,110,116,101,110,116,34,58,123,34,119,111,114,107,101,114,95,105,100,101,110,116,105,116,121,34,58,34,99,111,108,108,97,109,111,114,101,48,50,45,119,105,110,100,111,119,115,34,44,34,100,105,115,112,111,115,105,116,105,111,110,34,58,34,69,88,69,67,85,84,69,68,34,44,34,101,120,105,116,95,99,111,100,101,34,58,48,44,34,115,97,118,101,100,95,110,111,116,101,34,58,34,72,101,108,108,111,32,119,111,114,108,100,33,34,125,44,34,105,115,69,114,114,111,114,34,58,102,97,108,115,101,125,125,10]);
+}
+
+// The initialized session owner supplies the digest independently of the
+// JSON body. Bind the full original call, including id and optional metadata,
+// before choosing a handler. A caller cannot select a grant or a transport.
+fn bound_call(data: [byte; up_to 1024], digest: [byte;32]) -> (result: bool) {
+    return complete(parse(data)) && sha.digest_standard(data) == digest;
 }

@@ -1,0 +1,95 @@
+mncs 0.19;
+module mncs.control.history_mcp.v1;
+
+use mncs.control.mediation.v1 as control;
+use mncs.control.foreground.v1 as task;
+use mncs.control.foreground_transport.v1 as args;
+use mncs.control.foreground_mcp.v1 as mcp;
+use mncs.fabric.history.v1 as hist;
+use mncs.std.decimal.v1 as decimal;
+
+// Trusted inputs, separate from the untrusted tools/call frame. The
+// authorization covers the entire job including the selected target.
+record Evidence {
+    request: control.ControlRequest, rights: bool, writable: bool, owner: bool,
+    authorized_job: [byte;32], revision: [byte;20], verified: bool,
+    target: hist.Target, peer: hist.Peer, command: u64, phase: u64, now: u64
+}
+
+fn revision() -> (result: [byte;20]) { return [198,112,166,31,144,83,149,182,188,177,141,135,180,187,143,216,13,140,80,157]; }
+fn inventory() -> (result: [byte;32]) { return [1,227,194,208,219,112,146,122,82,124,53,146,19,213,221,15,180,161,245,169,9,109,240,52,41,7,136,238,109,118,77,223]; }
+
+fn authorized(input: [byte; up_to 1024], e: Evidence) -> (result: bool) {
+    let expected: task.Task = task.Task { project: [109,110,99,115,45,101,110,118,105,114,111,110,109,101,110,116], node: e.target.node,
+        task_type: [109,110,99,115,45,103,101,110,49,48], artifact_path: [116,97,114,103,101,116,47,104,105,115,116,111,114,121,51,50,45,118,49], parameter_count: 1, model_override: false };
+    let r: control.ControlRequest = e.request;
+    let t: hist.Target = e.target;
+    if !args.matches_task(expected,input) || e.command != 9 || !e.verified || e.revision != revision()
+        || t.binding.inventory != inventory() || t.binding.files != 12 || t.binding.bytes != 62613
+        || t.binding.job != e.authorized_job || !r.is_mutating || !r.has_active_campaign
+        || r.transport_kind != 0 || r.session_id == 0 || r.request_id == 0 || r.capability_id == 0
+        || (r.capability_status != 2 && r.capability_status != 3) { return false; }
+    let a: control.AdmissionOutcome = control.evaluate_control_admission(r,e.rights,e.writable,e.owner);
+    return a.admitted;
+}
+
+fn refused(id: [byte; up_to 1024]) -> (result: mcp.Reply) {
+    return mcp.reply(id,[44,34,114,101,115,117,108,116,34,58,123,34,99,111,110,116,101,110,116,34,58,91,123,34,116,121,112,101,34,58,34,116,101,120,116,34,44,34,116,101,120,116,34,58,34,78,97,116,105,118,101,32,114,101,112,108,97,121,32,117,110,97,118,97,105,108,97,98,108,101,32,111,114,32,117,110,118,101,114,105,102,105,101,100,34,125,93,44,34,105,115,69,114,114,111,114,34,58,116,114,117,101,125,125,10]);
+}
+
+fn handle(data: [byte; up_to 1024], e: Evidence) -> (result: mcp.Reply) {
+    let frame: mcp.Frame = mcp.parse(data);
+    if !mcp.complete(frame) { return mcp.invalid(); }
+    let id: [byte; up_to 1024] = data[frame.id_start..frame.id_end];
+    if !authorized(data[frame.args_start..frame.args_end],e) { return refused(id); }
+    let action: u64 = hist.route(e.target,e.peer,e.now,e.phase);
+    if action == 0 { return refused(id); }
+    if action == 3 {
+        return mcp.reply(id,[44,34,114,101,115,117,108,116,34,58,123,34,99,111,110,116,101,110,116,34,58,91,123,34,116,121,112,101,34,58,34,116,101,120,116,34,44,34,116,101,120,116,34,58,34,68,101,108,105,118,101,114,121,32,117,110,107,110,111,119,110,46,32,82,101,99,111,110,99,105,108,101,32,116,104,101,32,114,101,115,101,114,118,101,100,32,106,111,98,46,34,125,93,44,34,105,115,69,114,114,111,114,34,58,116,114,117,101,125,125,10]);
+    }
+    return mcp.Reply { action: action, packet: hist.request(e.target,e.peer,e.now,e.phase), stdout: [] };
+}
+
+// The pinned guest validates the totals, completeness and recurrence
+// before emitting exactly this record. Reject trailing bytes or diagnostics.
+fn observed(out: [byte; up_to 1024]) -> (result: bool) {
+    let prefix: [byte; up_to 128] = [123,34,102,105,120,116,117,114,101,34,58,34,104,105,115,116,111,114,121,47,49,34,44,34,100,101,112,116,104,34,58,51,50,44,34,97,103,103,114,101,103,97,116,105,111,110,95,119,97,108,108,95,109,115,34,58];
+    if out.len < prefix.len+3 || out.len > prefix.len+8 { return false; }
+    let end: u64 = out.len -% 2;
+    if out[0..prefix.len] != prefix || out[end..out.len] != [125,10]
+        || (end > prefix.len+1 && out[prefix.len] == 48) { return false; }
+    let n: decimal.DecimalState = decimal.parse_u64(out[prefix.len..end]);
+    return decimal.accepted(n) && n.value <= 300000;
+}
+
+fn finish(data: [byte; up_to 1024], e: Evidence, r: hist.Receipt) -> (result: mcp.Reply) {
+    let f: mcp.Frame = mcp.parse(data);
+    if !mcp.complete(f) { return mcp.invalid(); }
+    let id: [byte; up_to 1024] = data[f.id_start..f.id_end];
+    let d: mcp.Reply = handle(data,e);
+    if d.action != 2 || !hist.returned(e.target,r) || !observed(r.stdout) || r.completed > e.now { return refused(id); }
+    let start: [byte; up_to 256] = [44,34,114,101,115,117,108,116,34,58,123,34,99,111,110,116,101,110,116,34,58,91,123,34,116,121,112,101,34,58,34,116,101,120,116,34,44,34,116,101,120,116,34,58,34,78,97,116,105,118,101,32,104,105,115,116,111,114,121,32,114,101,112,108,97,121,32,99,111,109,112,108,101,116,101,100,34,125,93,44,34,105,115,69,114,114,111,114,34,58,102,97,108,115,101,44,34,115,116,114,117,99,116,117,114,101,100,67,111,110,116,101,110,116,34,58];
+    let zero: [byte;1024] = [0;1024];
+    let head: [byte;1024] = copy_span(zero,0,start,0,start.len);
+    // observed() requires a final LF. Only the outer MCP message owns it.
+    let size: u64 = r.stdout.len -% 1;
+    let body: [byte;1024] = copy_span(head,start.len,r.stdout,0,size);
+    let end: u64 = start.len + size;
+    let tail: [byte;3] = [125,125,10];
+    let closed: [byte;1024] = copy_span(body,end,tail,0,3);
+    return mcp.reply(id,closed[0..end+3]);
+}
+
+// Default adapter for authenticated, initialized Control sessions. Every
+// call must match the owner's immutable frame grant. A committed or
+// unresolved job cannot be submitted as a new operation.
+record CallGrant { frame: [byte;32], evidence: Evidence }
+
+fn dispatch_fabric_job(data: [byte; up_to 1024], grant: CallGrant, now: u64) -> (result: mcp.Reply) {
+    if !mcp.bound_call(data,grant.frame) { return mcp.invalid(); }
+    let e: Evidence = Evidence { ..grant.evidence, now: now };
+    if e.request.committed || e.phase != 0 {
+        return handle(data,Evidence { ..e, phase: 1 });
+    }
+    return handle(data,e);
+}

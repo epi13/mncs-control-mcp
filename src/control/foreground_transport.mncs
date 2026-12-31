@@ -26,13 +26,12 @@ fn key(name: [byte; up_to 1024], depth: byte) -> (result: u64) {
     return 0;
 }
 
-fn value(field: u64, text: [byte; up_to 1024]) -> (result: bool) {
-    let t: route.Task = write_task();
+fn value(t: route.Task, field: u64, text: [byte; up_to 1024]) -> (result: bool) {
     return (field == 1 && text == t.project) || (field == 2 && text == t.node)
         || (field == 4 && text == t.task_type) || (field == 16 && text == t.artifact_path);
 }
 
-fn advance(p: Parser, input: [byte; up_to 1024], i: u64) -> (result: Parser) {
+fn advance(t: route.Task, p: Parser, input: [byte; up_to 1024], i: u64) -> (result: Parser) {
     let scan: json.StrictCursor = json.strict_feed_byte(p.scan,input[i]);
     let c: json.Cursor = scan.cursor;
     if !c.valid || !scan.syntax.valid { return Parser { ..p, seen: 32 }; }
@@ -51,20 +50,24 @@ fn advance(p: Parser, input: [byte; up_to 1024], i: u64) -> (result: Parser) {
         if field == 0 || (p.seen & field) != 0 || p.pending != 0 { return Parser { ..p, seen: 32 }; }
         return Parser { ..q, pending: field, seen: p.seen | field };
     }
-    if !value(p.pending,text) { return Parser { ..p, seen: 32 }; }
+    if !value(t,p.pending,text) { return Parser { ..p, seen: 32 }; }
     return Parser { ..q, pending: 0 };
 }
 
 // Exact ASCII spellings, independent of member order and whitespace.
 // Reject escaped aliases, repeated keys, additional grants and trailing data.
-fn valid(input: [byte; up_to 1024]) -> (result: bool) {
+fn matches_task(t: route.Task, input: [byte; up_to 1024]) -> (result: bool) {
     iterate i up_to 1024 carrying p: Parser = Parser { scan: json.strict_init(), seen: 0, pending: 0 } {
         if i >= input.len { return p.seen == 31 && p.pending == 0 && json.strict_is_complete(p.scan); }
-        let updated: Parser = advance(p,input,i);
+        let updated: Parser = advance(t,p,input,i);
         if updated.seen > 31 { return false; }
         next p = updated;
     }
     return p.seen == 31 && p.pending == 0 && json.strict_is_complete(p.scan);
+}
+
+fn valid(input: [byte; up_to 1024]) -> (result: bool) {
+    return matches_task(write_task(),input);
 }
 
 record Dispatch { action: u64, packet: [byte; up_to 1024] }

@@ -1,6 +1,9 @@
 mncs 0.19;
 module mncs.control.tests.foreground;
 use mncs.test.assertions;
+use mncs.std.sha256.v1 as sha;
+use mncs.control.history_mcp.v1 as history;
+use mncs.fabric.history.v1 as hist;
 use mncs.test.suite;
 use mncs.control.foreground.v1 as route;
 use mncs.control.mediation.v1 as control;
@@ -208,4 +211,75 @@ test mcp_completion_requires_verified_result() -> (result: TestResult) {
         && mcp.finish(data,e,packet,r).stdout == rejected.stdout
         && mcp.finish(data,done,packet,fabric.Receipt { ..r, authenticated: false }).stdout == rejected.stdout
         && mcp.finish(data,done,alter(packet,1023,0),r).stdout == rejected.stdout,37203));
+}
+
+fn history_call() -> (result: [byte; up_to 1024]) { return [123,34,106,115,111,110,114,112,99,34,58,34,50,46,48,34,44,34,105,100,34,58,52,44,34,109,101,116,104,111,100,34,58,34,116,111,111,108,115,47,99,97,108,108,34,44,34,112,97,114,97,109,115,34,58,123,34,110,97,109,101,34,58,34,100,105,115,112,97,116,99,104,95,102,97,98,114,105,99,95,106,111,98,34,44,34,97,114,103,117,109,101,110,116,115,34,58,123,34,112,114,111,106,101,99,116,34,58,34,109,110,99,115,45,101,110,118,105,114,111,110,109,101,110,116,34,44,34,110,111,100,101,34,58,34,110,111,100,101,45,97,34,44,34,116,97,115,107,95,116,121,112,101,34,58,34,109,110,99,115,45,103,101,110,49,48,34,44,34,112,97,114,97,109,101,116,101,114,115,34,58,123,34,97,114,116,105,102,97,99,116,95,112,97,116,104,34,58,34,116,97,114,103,101,116,47,104,105,115,116,111,114,121,51,50,45,118,49,34,125,125,125,125]; }
+fn history_evidence() -> (result: history.Evidence) {
+    let e: route.Evidence = evidence();
+    let b: fabric.Binding = fabric.Binding { ..e.binding, inventory: history.inventory(), files: 12, bytes: 62613 };
+    let target: hist.Target = hist.Target { node: [110,111,100,101,45,97], binding: b, issued: 100 };
+    let peer: hist.Peer = hist.Peer { node: target.node, authenticated: true, current: true,
+        ready: true, history_v1: true, compiler: b.compiler, provider: b.provider };
+    return history.Evidence { request: e.request, rights: true, writable: true, owner: true,
+        authorized_job: b.job, verified: true, revision: history.revision(), target: target, peer: peer,
+        command: 9, now: 200, phase: 0 };
+}
+test history_dispatch_to_worker() -> (result: TestResult) {
+    let e: history.Evidence = history_evidence();
+    let data: [byte; up_to 1024] = history_call();
+    let d: mcp.Reply = history.handle(data,e);
+    let staged: fabric.Staged = fabric.Staged { inventory: history.inventory(), verified: true,
+        files: 12, bytes: 62613, fresh_scratch: false };
+    let v: [[byte; up_to 1024]; up_to 256] = hist.worker(d.packet,e.target,e.peer,201,staged,e.authorized_job,true);
+    let ok: bool = d.action == 1 && d.stdout.len == 0 && d.packet.len == 182 && v.len == 9
+        && history.handle(data,history.Evidence { ..e, now: e.target.binding.expires }).action == 0
+        && history.handle(data,history.Evidence { ..e, peer: hist.Peer { ..e.peer, history_v1: false } }).action == 0
+        && history.handle(data,history.Evidence { ..e, peer: hist.Peer { ..e.peer, current: false } }).action == 0
+        && history.handle(data,history.Evidence { ..e, command: 8 }).action == 0
+        && history.handle(data,history.Evidence { ..e, owner: false }).action == 0
+        && history.handle(data,history.Evidence { ..e, rights: false }).action == 0
+        && history.handle(data,history.Evidence { ..e, authorized_job: [2;32] }).action == 0
+        && history.handle(data,history.Evidence { ..e, phase: 1 }).packet.len == 0
+        && history.handle(data,history.Evidence { ..e, phase: 2 }).action == 2
+        && history.handle(alter(data,140,98),e).action == 0
+        && history.handle([123,34,106,115,111,110,114,112,99,34,58,34,50,46,48,34,44,34,105,100,34,58,52,44,34,109,101,116,104,111,100,34,58,34,116,111,111,108,115,47,99,97,108,108,34,44,34,112,97,114,97,109,115,34,58,123,34,110,97,109,101,34,58,34,100,105,115,112,97,116,99,104,95,102,97,98,114,105,99,95,106,111,98,34,44,34,97,114,103,117,109,101,110,116,115,34,58,123,34,112,114,111,106,101,99,116,34,58,34,109,110,99,115,45,101,110,118,105,114,111,110,109,101,110,116,34,44,34,110,111,100,101,34,58,34,110,111,100,101,45,97,34,44,34,116,97,115,107,95,116,121,112,101,34,58,34,109,110,99,115,45,103,101,110,49,48,34,44,34,112,97,114,97,109,101,116,101,114,115,34,58,123,34,97,114,103,117,109,101,110,116,115,34,58,91,93,44,34,97,114,116,105,102,97,99,116,95,112,97,116,104,34,58,34,116,97,114,103,101,116,47,104,105,115,116,111,114,121,51,50,45,118,49,34,125,125,125,125],e).action == 0;
+    return from_assertion(equals_bool(true,ok,37120));
+}
+test history_verified_response() -> (result: TestResult) {
+    let e: history.Evidence = history.Evidence { ..history_evidence(), phase: 2 };
+    let r: hist.Receipt = hist.Receipt { node: e.target.node, job: e.authorized_job, inventory: history.inventory(),
+        compiler: e.peer.compiler, provider: e.peer.provider, lease: 9, completed: 180, authenticated: true,
+        committed: true, exited: true, code: 0, timeout: false, truncated: false, fallback: false,
+        stdout: [123,34,102,105,120,116,117,114,101,34,58,34,104,105,115,116,111,114,121,47,49,34,44,34,100,101,112,116,104,34,58,51,50,44,34,97,103,103,114,101,103,97,116,105,111,110,95,119,97,108,108,95,109,115,34,58,57,125,10], stderr: [] };
+    let data: [byte; up_to 1024] = history_call();
+    let good: mcp.Reply = history.finish(data,e,r);
+    let bad: mcp.Reply = history.finish(data,e,hist.Receipt { ..r, stdout: [65] });
+    let ok: bool = history.observed(r.stdout) && !history.observed([123,34,102,105,120,116,117,114,101,34,58,34,104,105,115,116,111,114,121,47,49,34,44,34,100,101,112,116,104,34,58,51,50,44,34,97,103,103,114,101,103,97,116,105,111,110,95,119,97,108,108,95,109,115,34,58,48,57,125,10])
+        && good.stdout.len > bad.stdout.len && bad.stdout.len > 0 && good.packet.len == 0
+        && good.stdout[good.stdout.len -% 4..good.stdout.len] == [125,125,125,10]
+        && history.finish(data,e,hist.Receipt { ..r, truncated: true }).stdout == bad.stdout
+        && history.finish(data,e,hist.Receipt { ..r, authenticated: false }).stdout == bad.stdout
+        && history.finish(data,e,hist.Receipt { ..r, completed: 201 }).stdout == bad.stdout
+        && history.finish(data,e,hist.Receipt { ..r, committed: false }).stdout == bad.stdout
+        && history.finish(data,e,hist.Receipt { ..r, fallback: true }).stdout == bad.stdout;
+    return from_assertion(equals_bool(true,ok,37121));
+}
+
+test default_adapter_binds_original_frame_and_live_evidence() -> (result: TestResult) {
+    let data: [byte; up_to 1024] = history_call();
+    let e: history.Evidence = history_evidence();
+    let g: history.CallGrant = history.CallGrant { frame: sha.digest_standard(data), evidence: e };
+    let accepted: mcp.Reply = history.dispatch_fabric_job(data,g,e.now);
+    let consumed: control.ControlRequest = control.ControlRequest { ..e.request, committed: true };
+    let replay: history.CallGrant = history.CallGrant { ..g, evidence: history.Evidence { ..e, request: consumed } };
+    let denied: history.CallGrant = history.CallGrant { ..g, evidence: history.Evidence { ..e, rights: false } };
+    let stale: history.CallGrant = history.CallGrant { ..g, evidence: history.Evidence { ..e, phase: 1 } };
+    let ok: bool = accepted.action == 1 && accepted.packet == history.handle(data,e).packet
+        && history.dispatch_fabric_job(data,g,e.target.binding.expires).packet.len == 0
+        && history.dispatch_fabric_job(data,replay,e.now).packet.len == 0
+        && history.dispatch_fabric_job(data,stale,e.now).packet.len == 0
+        && history.dispatch_fabric_job(data,denied,e.now).packet.len == 0
+        && history.dispatch_fabric_job(alter(data,21,56),g,e.now).packet.len == 0
+        && history.dispatch_fabric_job(data,history.CallGrant { ..g, frame: [0;32] },e.now).packet.len == 0;
+    return from_assertion(equals_bool(true,ok,37109));
 }

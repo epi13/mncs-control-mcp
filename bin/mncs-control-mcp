@@ -13,6 +13,7 @@
         {
           "relative": "../src/control/continuation.mncs"
         },
+        "--no-cache",
         "--module",
         "mncs.control.continuation.v1",
         "--function",
@@ -31,6 +32,7 @@
         {
           "relative": "../src/control/continuation.mncs"
         },
+        "--no-cache",
         "--module",
         "mncs.control.continuation.v1",
         "--function",
@@ -49,6 +51,7 @@
         {
           "relative": "../src/control/mediation.mncs"
         },
+        "--no-cache",
         "--module",
         "mncs.control.mediation.v1",
         "--function",
@@ -67,6 +70,7 @@
         {
           "relative": "../src/control/mediation.mncs"
         },
+        "--no-cache",
         "--module",
         "mncs.control.mediation.v1",
         "--function",
@@ -85,6 +89,7 @@
         {
           "relative": "../src/control/continuation.mncs"
         },
+        "--no-cache",
         "--module",
         "mncs.control.continuation.v1",
         "--function",
@@ -103,6 +108,7 @@
         {
           "relative": "../src/control/continuation.mncs"
         },
+        "--no-cache",
         "--module",
         "mncs.control.continuation.v1",
         "--function",
@@ -121,6 +127,7 @@
         {
           "relative": "../src/control/continuation.mncs"
         },
+        "--no-cache",
         "--module",
         "mncs.control.continuation.v1",
         "--function",
@@ -139,6 +146,7 @@
         {
           "relative": "../src/control/orchestrator.mncs"
         },
+        "--no-cache",
         "--module",
         "mncs.control.orchestrator.v1",
         "--function",
@@ -297,6 +305,100 @@
         {
           "relative": "../../mncs-test/native"
         }
+      ]
+    },
+    "history-service": {
+      "program": "@self",
+      "skip": 1,
+      "prefix": [
+        "run-app",
+        {
+          "relative": "../applications/history-service.json"
+        },
+        "--no-cache",
+        "--step-budget",
+        "128000000"
+      ]
+    },
+    "history-dispatch": {
+      "program": "@self",
+      "skip": 1,
+      "prefix": [
+        "run-app",
+        {
+          "relative": "../applications/history.json"
+        },
+        "--no-cache",
+        "--step-budget",
+        "128000000"
+      ]
+    },
+    "foreground-tests": {
+      "program": "@self",
+      "skip": 1,
+      "prefix": [
+        "test",
+        {
+          "relative": "../tests/native/foreground_tests.mncs"
+        },
+        "--library",
+        {
+          "relative": "../src"
+        },
+        "--library",
+        {
+          "relative": "../../mncs-fabric/src"
+        },
+        "--library",
+        {
+          "relative": "../../mncs-stdlib/library"
+        },
+        "--library",
+        {
+          "relative": "../../mncs-test/native"
+        }
+      ]
+    },
+    "dispatch_fabric_job": {
+      "program": "@self",
+      "skip": 1,
+      "prefix": [
+        "run-app",
+        {
+          "relative": "../applications/history-service.json"
+        },
+        "--no-cache",
+        "--step-budget",
+        "128000000",
+        "--grant-structured",
+        "control_history",
+        "--grant-process",
+        "transport=socat",
+        "--grant-time",
+        "service_clock",
+        "--",
+        "adapter"
+      ]
+    },
+    "default": {
+      "program": "@self",
+      "skip": 0,
+      "prefix": [
+        "run-app",
+        {
+          "relative": "../applications/history-service.json"
+        },
+        "--no-cache",
+        "--step-budget",
+        "128000000",
+        "--grant-structured",
+        "control_history",
+        "--grant-process",
+        "transport=socat",
+        "--grant-time",
+        "service_clock",
+        "--",
+        "adapter"
       ]
     }
   }

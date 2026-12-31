@@ -1,0 +1,40 @@
+mncs 0.19;
+module mncs.control.history_boundary.v1;
+
+use mncs.std.application.v1 as app;
+use mncs.control.history_mcp.v1 as history;
+use mncs.control.foreground_mcp.v1 as mcp;
+use mncs.fabric.history.v1 as fabric;
+
+// Only the initialized tools/call frame travels on stdin. The existing
+// service must supply a private, immutable grant per admitted invocation.
+// This adapter does not confer trust or open a connection.
+record Admission { evidence: history.Evidence }
+record Completion { evidence: history.Evidence, receipt: fabric.Receipt }
+
+fn main(ctx: app.ApplicationContext) -> (result: app.ApplicationExit)
+    capability control_history
+    effect structured_read authorized_by control_history
+{
+    if !app.context_is_bounded(ctx) || ctx.argv_count != 1 || ctx.stdin.len == 0 {
+        return app.failure([101,120,112,101,99,116,101,100,32,112,114,101,112,97,114,101,32,111,114,32,102,105,110,105,115,104,32,97,110,100,32,116,104,101,32,111,114,105,103,105,110,97,108,32,99,97,108,108,10],2);
+    }
+    if ctx.argv[0] == [112,114,101,112,97,114,101] {
+        let a: Admission = structured_read([97,100,109,105,115,115,105,111,110,46,106,115,111,110],[109,110,99,115,46,99,111,110,116,114,111,108,46,104,105,115,116,111,114,121,45,97,100,109,105,115,115,105,111,110,47,49]);
+        let d: mcp.Reply = history.handle(ctx.stdin,a.evidence);
+        // An empty or ambiguous response can never become a dispatch.
+        if d.action == 1 && d.packet.len >= 177 && d.packet.len <= 240 && d.stdout.len == 0 {
+            return app.success(d.packet);
+        }
+        if d.action == 2 { return app.failure([108,111,111,107,117,112,32,99,111,109,109,105,116,116,101,100,32,114,101,99,101,105,112,116,10],4); }
+        return app.failure(d.stdout,3);
+    }
+    if ctx.argv[0] == [102,105,110,105,115,104] {
+        let c: Completion = structured_read([99,111,109,112,108,101,116,105,111,110,46,106,115,111,110],[109,110,99,115,46,99,111,110,116,114,111,108,46,104,105,115,116,111,114,121,45,99,111,109,112,108,101,116,105,111,110,47,49]);
+        let r: mcp.Reply = history.finish(ctx.stdin,c.evidence,c.receipt);
+        // This is a protocol reply. The consumer must inspect isError.
+        if r.action != 0 || r.packet.len != 0 || r.stdout.len == 0 { return app.failure([105,110,118,97,108,105,100,32,114,101,112,108,121,10],3); }
+        return app.success(r.stdout);
+    }
+    return app.failure([101,120,112,101,99,116,101,100,32,112,114,101,112,97,114,101,32,111,114,32,102,105,110,105,115,104,10],2);
+}

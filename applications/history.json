@@ -1,0 +1,17 @@
+{
+  "schema_version": "mncs.native-application/1",
+  "application_identity": "mncs.control.history_boundary",
+  "source": "history.mncs",
+  "module": "mncs.control.history_boundary.v1",
+  "entry_function": "main",
+  "profile": "0.19",
+  "libraries": [
+    "../src",
+    "../../mncs-stdlib/library",
+    "../../mncs-fabric/src"
+  ],
+  "environment_keys": [],
+  "required_capabilities": [
+    "control_history"
+  ]
+}
