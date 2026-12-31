@@ -11,11 +11,14 @@
   ],
   "environment_keys": [
     "PATH",
-    "XDG_RUNTIME_DIR"
+    "XDG_RUNTIME_DIR",
+    "HOME"
   ],
   "required_capabilities": [
     "control_history",
     "service_clock",
-    "transport"
+    "transport",
+    "fs_root",
+    "rights_provider"
   ]
 }

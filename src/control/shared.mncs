@@ -4,8 +4,8 @@ module mncs.control.shared.v1;
 use mncs.std.sha256.v1 as sha;
 
 // These are digests of the complete JSON lines including their final LF.
-// The owner selects one session and one authorized native frame. All other
-// traffic stays with the original session owner, without reserialization.
+// The owner selects one session. Native grants are evaluated per call.
+// Other traffic stays with the original provider without reserialization.
 record Channel {
     session: u64, opening: [byte;32], accepted: [byte;32], ready: [byte;32]
 }
@@ -64,6 +64,8 @@ fn start() -> (result: Session) {
         used: false, boundary_ok: true, failed: false, closed: false };
 }
 
+// Compatibility gate for the single-frame channel. The shared service
+// uses issuance.v1 and a durable per-job reservation instead.
 // Authentication and the exact effect grant come from the owner, never
 // from the handshake. A matching grant is consumed before any effect.
 // 0 = reject, 1 = forward to the original provider, 2 = native call.

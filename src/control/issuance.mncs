@@ -1,0 +1,201 @@
+mncs 0.19;
+module mncs.control.issuance.v1;
+
+use mncs.std.application.v1 as app;
+use mncs.control.shared.v1 as mux;
+use mncs.control.history_mcp.v1 as history;
+use mncs.control.foreground_mcp.v1 as mcp;
+use mncs.control.mediation.v1 as mediation;
+use mncs.fabric.history.v1 as hist;
+use mncs.std.json_cursor.v1 as json;
+use mncs.std.sha256.v1 as sha;
+use mncs.std.byte_writer.v1 as bw;
+
+// Session identity and current decision come from protected owner inputs.
+// Hashes identify the owner records. They do not authenticate the caller.
+record Identity {
+    principal: [byte;32], authority: [byte;32], binding_id: u64, session: u64
+}
+record Permit {
+    subject: Identity, observed: u64, expires: u64, revoked: bool,
+    evidence: history.Evidence
+}
+
+fn same(a: Identity, b: Identity) -> (result: bool) {
+    let zero: [byte;32] = [0;32];
+    return a.session != 0 && a.binding_id != 0 && a.principal != zero && a.authority != zero
+        && a.session == b.session && a.binding_id == b.binding_id
+        && a.principal == b.principal && a.authority == b.authority;
+}
+
+fn current(a: Identity, p: Permit, now: u64) -> (result: bool) {
+    let e: history.Evidence = p.evidence;
+    let r: mediation.ControlRequest = e.request;
+    return same(a,p.subject) && !p.revoked && !r.committed && e.phase == 0
+        && r.session_id == a.session && r.capability_id == a.binding_id
+        && p.observed >= e.target.issued && p.observed <= now && now < p.expires
+        && p.expires <= e.target.binding.expires && p.expires -% p.observed <= 120;
+}
+
+// Keep legacy dispatch variants on their existing authenticated provider.
+// Only the exact top-level task_type inside a dispatch arguments object
+// selects this route. Full task validation remains in history_mcp.
+record Scan { state: json.StrictCursor, pending: bool }
+fn candidate(raw: [byte; up_to 1024], f: mcp.Frame) -> (result: bool) {
+    if !mcp.complete(f) { return false; }
+    let args: [byte; up_to 1024] = raw[f.args_start..f.args_end];
+    iterate i up_to 1024 carrying p: Scan = Scan { state: json.strict_init(), pending: false } {
+        if i >= args.len { return false; }
+        let s: json.StrictCursor = json.strict_feed_byte(p.state,args[i]);
+        let c: json.Cursor = s.cursor;
+        if !c.valid || !s.syntax.valid { return false; }
+        if p.pending && c.token_event && c.token_kind == 2 && c.token_depth == 1 {
+            if args[c.token_start..c.token_end] == [34,109,110,99,115,45,103,101,110,49,48,34] { return true; }
+        }
+        next p = advance(p,s,args);
+    }
+    return false;
+}
+
+fn advance(p: Scan, s: json.StrictCursor, raw: [byte; up_to 1024]) -> (result: Scan) {
+    let c: json.Cursor = s.cursor;
+    if !c.token_event { return Scan { ..p, state: s }; }
+    if c.token_kind != 1 || c.token_depth != 1 { return Scan { state: s, pending: false }; }
+    return Scan { state: s, pending: raw[c.token_start..c.token_end] == [34,116,97,115,107,95,116,121,112,101,34] };
+}
+
+// Resolve an effect for this turn only. The JSON-RPC id is correlation
+// data. It cannot choose the job, endpoint, binding_id or principal.
+fn issue(a: Identity, s: mux.Session, p: Permit, raw: [byte; up_to 1024], now: u64) -> (result: mcp.Reply) {
+    if !current(a,p,now) || !s.opening || !s.accepted || !s.ready
+        || !s.boundary_ok || s.failed || s.closed { return mcp.invalid(); }
+    let g: history.CallGrant = history.CallGrant { frame: sha.digest_standard(raw), evidence: p.evidence };
+    return history.dispatch_fabric_job(raw,g,now);
+}
+
+fn hex(input: [byte;32]) -> (result: [byte;64]) {
+    let alphabet: [byte;16] = [48,49,50,51,52,53,54,55,56,57,97,98,99,100,101,102];
+    iterate i up_to 32 carrying out: [byte;64] = [0;64] {
+        let v: u64 = input[i] as u64;
+        next out = replace(replace(out,i*2,alphabet[v/16]),i*2+1,alphabet[v%16]);
+    }
+    return out;
+}
+
+fn field(w: bw.ByteWriter, label: [byte; up_to 64], value: [byte;32]) -> (result: bw.ByteWriter) {
+    return bw.put(bw.append(bw.append(w,label),hex(value)),34);
+}
+
+
+fn pair(w: bw.ByteWriter, n: u64, separator: byte) -> (result: bw.ByteWriter) {
+    let x: bw.ByteWriter = bw.put(w,(48+n/10) as byte);
+    return bw.put(bw.put(x,(48+n%10) as byte),separator);
+}
+
+// Convert Unix milliseconds to UTC Gregorian civil date, March-based years.
+fn timestamp(w: bw.ByteWriter, ms: u64) -> (result: bw.ByteWriter) {
+    let z: u64 = ms/86400000+719468;
+    let days: u64 = z%146097;
+    let yr: u64 = (days -% (days/1460) + days/36524 -% (days/146096))/365;
+    let day: u64 = days -% (365*yr+yr/4 -% (yr/100));
+    let m: u64 = (5*day+2)/153;
+    let y: u64 = yr+(z/146097)*400+select(m>=10,1,0);
+    let year: bw.ByteWriter = bw.put(bw.put_u64(w,y),45);
+    let month: bw.ByteWriter = pair(year,(m+2)%12+1,45);
+    let date: bw.ByteWriter = pair(month,day -% ((153*m+2)/5)+1,84);
+    let hour: bw.ByteWriter = pair(date,(ms/3600000)%24,58);
+    let minute: bw.ByteWriter = pair(hour,(ms/60000)%60,58);
+    let sec: bw.ByteWriter = pair(minute,(ms/1000)%60,46);
+    return pair(bw.put(sec,(48+(ms/100)%10) as byte),ms%100,90);
+}
+
+// One JSONL record per phase, no request bodies, user text or credentials.
+// 1 = reserved, 2 = denied, 3 = verified result, 4 = uncertain.
+fn event(a: Identity, job: [byte;32], frame: [byte;32], phase: u64, ms: u64) -> (result: [byte; up_to 1024]) {
+    if phase < 1 || phase > 4 || ms == 0 || ms >= 253402300800000 { return []; }
+    let start: bw.ByteWriter = bw.append(bw.open(),[123,34,116,111,111,108,34,58,34,100,105,115,112,97,116,99,104,95,102,97,98,114,105,99,95,106,111,98,34,44,34,116,97,115,107,95,116,121,112,101,34,58,34,109,110,99,115,45,103,101,110,49,48,34,44,34,101,102,102,101,99,116,95,97,99,116,105,111,110,34,58,34,101,120,101,99,117,116,101,34,44,34,101,102,102,101,99,116,95,114,101,115,111,117,114,99,101,34,58,34,102,97,98,114,105,99,34,44,34,116,105,109,101,115,116,97,109,112,95,109,115,34,58]);
+    let stamp: bw.ByteWriter = timestamp(bw.append(bw.put_u64(start,ms),[44,34,112,114,111,106,101,99,116,34,58,34,109,110,99,115,45,101,110,118,105,114,111,110,109,101,110,116,34,44,34,116,105,109,101,115,116,97,109,112,34,58,34]),ms);
+    let t: bw.ByteWriter = bw.put(stamp,34);
+    let p: bw.ByteWriter = field(t,[44,34,112,114,105,110,99,105,112,97,108,95,100,105,103,101,115,116,34,58,34],a.principal);
+    let r: bw.ByteWriter = field(p,[44,34,97,117,116,104,111,114,105,116,121,95,114,101,118,105,115,105,111,110,34,58,34],a.authority);
+    let j: bw.ByteWriter = field(r,[44,34,106,111,98,95,105,100,34,58,34],job);
+    let f: bw.ByteWriter = field(j,[44,34,102,114,97,109,101,95,115,104,97,50,53,54,34,58,34],frame);
+    let id: bw.ByteWriter = bw.put_u64(bw.append(f,[44,34,115,101,115,115,105,111,110,95,105,100,34,58]),a.session);
+    let cap: bw.ByteWriter = bw.put_u64(bw.append(id,[44,34,99,97,112,97,98,105,108,105,116,121,95,105,100,34,58]),a.binding_id);
+    let end: bw.ByteWriter = bw.put_u64(bw.append(cap,[44,34,110,97,116,105,118,101,95,112,104,97,115,101,34,58]),phase);
+    if phase == 1 { return bw.finish(bw.append(end,[44,34,111,117,116,99,111,109,101,34,58,34,114,101,115,101,114,118,101,100,34,125,10])); }
+    if phase == 2 { return bw.finish(bw.append(end,[44,34,115,117,99,99,101,115,115,34,58,102,97,108,115,101,44,34,101,114,114,111,114,34,58,34,78,65,84,73,86,69,95,68,69,78,73,69,68,34,125,10])); }
+    if phase == 3 { return bw.finish(bw.append(end,[44,34,115,117,99,99,101,115,115,34,58,116,114,117,101,125,10])); }
+    return bw.finish(bw.append(end,[44,34,115,117,99,99,101,115,115,34,58,102,97,108,115,101,44,34,101,114,114,111,114,34,58,34,68,69,76,73,86,69,82,89,95,85,78,75,78,79,87,78,34,125,10]));
+}
+
+record Scope {
+    session: [byte; up_to 64], claim: [byte; up_to 64], subject: [byte; up_to 64]
+}
+
+fn lower_hex(data: [byte; up_to 64]) -> (result: bool) {
+    iterate i up_to 64 carrying ok: bool = true {
+        if i >= data.len { return ok; }
+        let x: byte = data[i];
+        next ok = ok && ((x>=48 && x<=57) || (x>=97 && x<=102));
+    }
+    return ok;
+}
+
+fn bound(a: Identity, r: Scope) -> (result: bool) {
+    if r.session.len != 20 || r.claim.len != 44 || r.subject.len == 0 { return false; }
+    if r.session[0..4] != [115,101,115,95] || r.claim[0..32] != [99,108,97,105,109,58,109,110,99,115,45,101,110,118,105,114,111,110,109,101,110,116,58,119,111,114,107,116,114,101,101,58]
+        || !lower_hex(r.session[4..20]) || !lower_hex(r.claim[32..44]) || sha.digest_standard(r.subject) != a.principal { return false; }
+    iterate i up_to 12 carrying n: u64 = 0 {
+        let x: u64 = r.session[i+4] as u64;
+        next n = n*16+(x -% select(x<=57,48,87));
+    }
+    return n == a.session;
+}
+
+// Compare the entire canonical final section of the installed authority
+// reply. Require the same revision, subject, sole writable repository,
+// scoped lease, eligibility decision and exact claim. Changes in schema
+// or formatting fail closed. Other agents' prior claims stay opaque.
+fn expected(a: Identity, r: Scope) -> (result: [byte; up_to 1024]) {
+    let one: bw.ByteWriter = bw.append(bw.append(bw.open(),[32,32,32,32,34,114,101,118,105,115,105,111,110,34,58,32,34]),hex(a.authority));
+    let two: bw.ByteWriter = bw.append(bw.append(one,[34,44,10,32,32,32,32,34,115,99,104,101,109,97,95,118,101,114,115,105,111,110,34,58,32,34,109,110,99,115,46,101,110,118,105,114,111,110,109,101,110,116,46,97,117,116,104,111,114,105,116,121,45,99,111,110,116,101,120,116,47,49,34,44,10,32,32,32,32,34,115,99,111,112,101,95,103,114,97,110,116,95,114,101,112,111,115,105,116,111,114,105,101,115,34,58,32,91,93,44,10,32,32,32,32,34,115,99,111,112,101,95,103,114,97,110,116,115,34,58,32,91,93,44,10,32,32,32,32,34,115,117,98,106,101,99,116,34,58,32,34]),r.subject);
+    let three: bw.ByteWriter = bw.append(bw.append(two,[34,44,10,32,32,32,32,34,119,114,105,116,97,98,108,101,34,58,32,91,10,32,32,32,32,32,32,34,109,110,99,115,45,101,110,118,105,114,111,110,109,101,110,116,34,10,32,32,32,32,93,10,32,32,125,44,10,32,32,34,101,118,97,108,117,97,116,105,111,110,34,58,32,123,10,32,32,32,32,34,97,117,116,104,111,114,105,122,97,116,105,111,110,95,98,97,115,105,115,34,58,32,34,115,101,115,115,105,111,110,45,119,114,105,116,97,98,108,101,45,115,99,111,112,101,34,44,10,32,32,32,32,34,99,111,111,114,100,105,110,97,116,105,111,110,95,115,116,97,116,117,115,34,58,32,34,115,99,111,112,101,100,45,109,117,116,97,116,105,111,110,45,108,101,97,115,101,45,104,101,108,100,34,44,10,32,32,32,32,34,100,101,99,105,115,105,111,110,95,100,111,109,97,105,110,34,58,32,34,101,108,105,103,105,98,105,108,105,116,121,34,44,10,32,32,32,32,34,112,101,114,115,105,115,116,101,110,116,95,97,117,116,104,111,114,105,116,121,95,114,101,113,117,105,114,101,100,34,58,32,102,97,108,115,101,44,10,32,32,32,32,34,114,101,97,115,111,110,34,58,32,34,109,110,99,115,45,101,110,118,105,114,111,110,109,101,110,116,32,109,117,116,97,116,105,111,110,32,98,121,32,99,108,97,105,109,34,44,10,32,32,32,32,34,118,101,114,100,105,99,116,34,58,32,34,97,108,108,111,119,34,10,32,32,125,44,10,32,32,34,115,99,111,112,101,95,99,108,97,105,109,95,105,100,34,58,32,34]),r.claim);
+    return bw.finish(bw.append(three,[34,10,125,10]));
+}
+
+fn eligible(a: Identity, r: Scope, pages: [[byte; up_to 4096]; up_to 1024]) -> (result: bool) {
+    if pages.len == 0 || !bound(a,r) { return false; }
+    let suffix: [byte; up_to 1024] = expected(a,r);
+    if suffix.len == 0 { return false; }
+    let n: u64 = pages.len -% 1;
+    let end: [byte; up_to 4096] = pages[n];
+    if end.len >= suffix.len { return end[end.len -% suffix.len..end.len] == suffix; }
+    if n == 0 { return false; }
+    let prior: [byte; up_to 4096] = pages[n -% 1];
+    let count: u64 = suffix.len -% end.len;
+    if prior.len < count { return false; }
+    return prior[prior.len -% count..prior.len] == suffix[0..count] && end == suffix[count..suffix.len];
+}
+
+fn find_key(ctx: app.ApplicationContext, key: [byte; up_to 64]) -> (result: u64) {
+    iterate i up_to 3 carrying n: u64 = 3 {
+        if i >= ctx.environment.len { return n; }
+        if ctx.environment[i].key == key { return i; }
+        next n = n;
+    }
+    return n;
+}
+
+// Host key enumeration can be sorted. Only the authority query gets
+// HOME. Fabric requires PATH and XDG_RUNTIME_DIR in that exact order.
+fn ordered(ctx: app.ApplicationContext) -> (result: app.ApplicationContext) {
+    let path: u64 = find_key(ctx,[80,65,84,72]);
+    let runtime: u64 = find_key(ctx,[88,68,71,95,82,85,78,84,73,77,69,95,68,73,82]);
+    let home: u64 = find_key(ctx,[72,79,77,69]);
+    if path >= 3 || runtime >= 3 || home >= 3 {
+        return app.ApplicationContext { ..ctx, environment: [], environment_count: 0 };
+    }
+    return app.ApplicationContext { ..ctx,
+        environment: [ctx.environment[path],ctx.environment[runtime],ctx.environment[home]], environment_count: 3 };
+}
