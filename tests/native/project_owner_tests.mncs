@@ -1,0 +1,83 @@
+mncs 0.19;
+module mncs.control.tests.project_owner;
+
+use mncs.test.assertions;
+use mncs.test.suite;
+use mncs.control.project_owner.v1 as owner;
+use mncs.control.handoff.v1 as gate;
+use mncs.environment.claims.v1 as claims;
+
+fn sample_client() -> (result: gate.Client) {
+    return gate.Client { operator_id: [99,116,114,108,95,97,97,97,97,97,97,97,97,97,97,97,97,97,97,97,97,97,97,97,97,97,97,97,97,97,97,97,97,97,97,97,97], principal: [99,108,105,95,98,98,98,98,98,98,98,98,98,98,98,98,98,98,98,98,98,98,98,98,98,98,98,98,98,98,98,98,98,98,98,98], parent: [], session: [], token: [65;43], grant_id: [49;32] };
+}
+
+fn slot() -> (result: owner.Slot) {
+    return owner.Slot { client: sample_client(), generation: 12, expected_parent: [99,108,105,95,99,99,99,99,99,99,99,99,99,99,99,99,99,99,99,99,99,99,99,99,99,99,99,99,99,99,99,99,99,99,99,99],
+        peer_pid: 9, peer_start: 17, tunnel: 7, environment_session: [115,101,115,95,49,49,49,49,49,49,49,49,49,49,49,49,49,49,49,49],
+        session_key: 11, repository_key: 42, authority_generation: 8, lease_index: 0,
+        lease_generation: 1, expires: 110 };
+}
+
+fn view() -> (result: owner.Snapshot) {
+    let s: claims.RepositoryScope = claims.RepositoryScope { session: 11, repository: 42,
+        generation: 8, writable: true, protected_repo: false, may_delegate: true, active: true };
+    let acquired: claims.AcquireResult = claims.acquire_repository(claims.claim_table_empty(),s,8,90,10);
+    return owner.Snapshot { operator_id: sample_client().operator_id, caller: [99,108,105,95,99,99,99,99,99,99,99,99,99,99,99,99,99,99,99,99,99,99,99,99,99,99,99,99,99,99,99,99,99,99,99,99],
+        tunnel: 7, peer_pid: 9, peer_start: 17, session: [115,101,115,95,49,49,49,49,49,49,49,49,49,49,49,49,49,49,49,49], project: [109,110,99,115,45,101,110,118,105,114,111,110,109,101,110,116],
+        authenticated: true, revoked: false, fenced: false, parent_depth: 1, can_execute: true,
+        can_delegate: true, now: 20, rights: s, leases: acquired.table };
+}
+
+fn request() -> (result: [byte; up_to 1024]) {
+    return gate.frame(gate.delegation_request(sample_client(),[115,101,115,95,49,49,49,49,49,49,49,49,49,49,49,49,49,49,49,49]));
+}
+
+test authenticated_delegation_round_trip() -> (result: TestResult) {
+    let a: owner.Snapshot = view();
+    let c: owner.Change = owner.delegate_project(slot(),a,12,request());
+    let reply: [byte; up_to 1024] = owner.acknowledge(c.slot,a,13);
+    let client: gate.Client = gate.delegated(sample_client(),a.caller,a.session,gate.body(reply));
+    let who: [byte; up_to 1024] = gate.frame(gate.request(client,[112,114,105,110,99,105,112,97,108,95,105,110,102,111],[95,99,104,105,108,100],[123,125]));
+    let info: [byte; up_to 1024] = gate.body(owner.principal_info(c.slot,a,13,who));
+    return from_assertion(equals_bool(true,c.ok && c.slot.expires == 90 && c.slot.generation == 13
+        && client.principal == [99,108,105,95,98,55,51,48,98,100,98,97,55,98,56,97,102,50,55,54,56,101,98,97,98,101,55,98,51,52,97,98,49,50,52,99]
+        && gate.matches_caller(client,a.caller,false) && gate.confirmed(client,info)
+        && !owner.delegate_project(c.slot,a,13,request()).ok
+        && owner.principal_info(c.slot,a,13,request()).len == 0,37132));
+}
+
+test reject_stale_or_misdirected_exchange() -> (result: TestResult) {
+    let a: owner.Snapshot = view();
+    let r: [byte; up_to 1024] = request();
+    let p: owner.Snapshot = owner.Snapshot { ..a, peer_start: 18 };
+    let u: owner.Snapshot = owner.Snapshot { ..a, caller: [99,108,105,95,100,100,100,100,100,100,100,100,100,100,100,100,100,100,100,100,100,100,100,100,100,100,100,100,100,100,100,100,100,100,100,100] };
+    let n: owner.Snapshot = owner.Snapshot { ..a, authenticated: false };
+    let f: owner.Snapshot = owner.Snapshot { ..a, tunnel: 8 };
+    let e: owner.Snapshot = owner.Snapshot { ..a, can_execute: false };
+    let g: owner.Snapshot = owner.Snapshot { ..a, can_delegate: false };
+    let other: gate.Client = gate.Client { ..sample_client(), token: [66;43] };
+    let q: [byte; up_to 1024] = gate.frame(gate.delegation_request(other,a.session));
+    return from_assertion(equals_bool(true,!owner.delegate_project(slot(),a,11,r).ok
+        && !owner.delegate_project(slot(),a,12,q).ok
+        && !owner.delegate_project(slot(),a,12,r[0..r.len -% 1]).ok
+        && !owner.delegate_project(slot(),p,12,r).ok && !owner.delegate_project(slot(),u,12,r).ok
+        && !owner.delegate_project(slot(),n,12,r).ok && !owner.delegate_project(slot(),f,12,r).ok
+        && !owner.delegate_project(slot(),e,12,r).ok && !owner.delegate_project(slot(),g,12,r).ok,37133));
+}
+
+test recheck_ancestry_and_lease_before_use() -> (result: TestResult) {
+    let a: owner.Snapshot = view();
+    let c: owner.Change = owner.delegate_project(slot(),a,12,request());
+    let revoked: owner.Snapshot = owner.Snapshot { ..a, revoked: true };
+    let fenced: owner.Snapshot = owner.Snapshot { ..a, fenced: true };
+    let expired: owner.Snapshot = owner.Snapshot { ..a, now: 90 };
+    let local: claims.AcquireResult = claims.acquire_claim(claims.claim_table_empty(),42,91,2,false,11,100,10);
+    let wrong: owner.Snapshot = owner.Snapshot { ..a, leases: local.table };
+    let moved: claims.AcquireResult = claims.transfer_claim(a.leases,0,1,55,110,11,21);
+    let changed: owner.Snapshot = owner.Snapshot { ..a, leases: moved.table, now: 22 };
+    return from_assertion(equals_bool(true,c.ok && moved.ok && !owner.admitted(c.slot,revoked,13)
+        && !owner.admitted(c.slot,fenced,13) && !owner.admitted(c.slot,expired,13)
+        && !owner.admitted(c.slot,changed,13) && owner.acknowledge(c.slot,a,12).len == 0
+        && owner.acknowledge(c.slot,revoked,13).len == 0
+        && !owner.delegate_project(slot(),wrong,12,request()).ok,37134));
+}

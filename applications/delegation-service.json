@@ -1,0 +1,19 @@
+{
+  "schema_version": "mncs.native-application/1",
+  "application_identity": "mncs.control.delegation_service",
+  "source": "delegation_service.mncs",
+  "module": "mncs.control.delegation_service.v1",
+  "entry_function": "main",
+  "profile": "0.19",
+  "libraries": [
+    "../src",
+    "../../mncs-stdlib/library",
+    "../../mncs-fabric/src",
+    "../../mncs-environment/src"
+  ],
+  "environment_keys": [],
+  "required_capabilities": [
+    "registry",
+    "service_clock"
+  ]
+}

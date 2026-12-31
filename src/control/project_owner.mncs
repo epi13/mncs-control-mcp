@@ -1,0 +1,96 @@
+mncs 0.19;
+module mncs.control.project_owner.v1;
+
+use mncs.control.handoff.v1 as gate;
+use mncs.control.issuance.v1 as issue;
+use mncs.environment.claims.v1 as claims;
+use mncs.std.sha256.v1 as sha;
+use mncs.std.byte_writer.v1 as bw;
+
+// One owner registry slot. Only the owner may construct these records.
+// The peer, parent and session come from the authenticated transport and
+// live registry. Never deserialize them from the grant holder's request.
+record Slot {
+    client: gate.Client, generation: u64, expected_parent: [byte; up_to 64],
+    peer_pid: u64, peer_start: u64, tunnel: u64,
+    environment_session: [byte; up_to 64], session_key: u64, repository_key: u64,
+    authority_generation: u64, lease_index: u64, lease_generation: u64,
+    expires: i64
+}
+
+record Snapshot {
+    operator_id: [byte; up_to 64], caller: [byte; up_to 64],
+    tunnel: u64, peer_pid: u64, peer_start: u64,
+    session: [byte; up_to 64], project: [byte; up_to 64],
+    authenticated: bool, revoked: bool, fenced: bool, parent_depth: u64,
+    can_execute: bool, can_delegate: bool, now: i64,
+    rights: claims.RepositoryScope, leases: claims.ClaimTable
+}
+
+record Change { ok: bool, slot: Slot }
+
+// Match the registry's canonical, sorted client-principal material.
+// This public identifier is not a credential. The transport grant
+// remains opaque and bound to its original process and start time.
+fn child_id(c: gate.Client, caller: [byte; up_to 64], session: [byte; up_to 64]) -> (result: [byte; up_to 64]) {
+    if !gate.valid(c) || !gate.labelled(caller,[99,108,105,95],32) || !gate.labelled(session,[115,101,115,95],16) { return []; }
+    let p: bw.ByteWriter = bw.append(bw.append(bw.open(),[123,34,98,97,115,101,95,112,114,105,110,99,105,112,97,108,95,105,100,34,58,34]),caller);
+    let g: bw.ByteWriter = bw.append(bw.append(p,[34,44,34,99,108,105,101,110,116,95,105,100,34,58,34,114,112,99,45,103,114,97,110,116,58]),c.grant_id);
+    let a: bw.ByteWriter = bw.append(bw.append(g,[34,44,34,115,99,104,101,109,97,34,58,34,109,110,99,115,46,99,111,110,116,114,111,108,46,99,108,105,101,110,116,45,112,114,105,110,99,105,112,97,108,47,49,34,44,34,115,101,115,115,105,111,110,95,105,100,34,58,34]),session);
+    let w: bw.ByteWriter = bw.append(a,[34,125]);
+    if !w.ok { return []; }
+    let h: [byte;64] = issue.hex(sha.digest_standard(bw.finish(w)));
+    let name: bw.ByteWriter = bw.append(bw.append(bw.open(),[99,108,105,95]),h[0..32]);
+    return gate.extract(bw.finish(name),0,36);
+}
+
+fn current(s: Slot, a: Snapshot) -> (result: bool) {
+    if !a.authenticated || a.revoked || a.fenced || !a.can_execute || !a.can_delegate
+        || a.caller != s.expected_parent || a.parent_depth != 1 || a.tunnel == 0 || a.tunnel != s.tunnel
+        || a.peer_pid == 0 || a.peer_pid != s.peer_pid || a.peer_start == 0 || a.peer_start != s.peer_start
+        || a.project != [109,110,99,115,45,101,110,118,105,114,111,110,109,101,110,116] || s.repository_key != a.rights.repository
+        || s.session_key != a.rights.session || a.session != s.environment_session
+        || !gate.labelled(a.session,[115,101,115,95],16) || !gate.labelled(a.caller,[99,108,105,95],32)
+        || !gate.valid(s.client) || s.client.operator_id != a.operator_id || s.generation == 0
+        || s.client.principal == a.caller || a.now < 0 || a.now >= s.expires { return false; }
+    let lease: claims.PreflightDecision = claims.preflight_delegate(a.leases,a.rights,
+        s.authority_generation,s.lease_index,s.lease_generation,a.now);
+    return lease.admitted;
+}
+
+// Run under the owner's slot lock. Check the entire canonical request,
+// including the opaque grant and request ID, before a single transition.
+// A denied or repeated request never changes the registry or mints a reply.
+fn delegate_project(s: Slot, a: Snapshot, expected: u64, packet: [byte; up_to 1024]) -> (result: Change) {
+    let no: Change = Change { ok: false, slot: s };
+    if !current(s,a) || expected != s.generation || expected == 18446744073709551615
+        || s.client.parent.len != 0 { return no; }
+    let req: [byte; up_to 1024] = gate.delegation_request(s.client,a.session);
+    if req.len == 0 || packet != gate.frame(req) { return no; }
+    let id: [byte; up_to 64] = child_id(s.client,a.caller,a.session);
+    let child: gate.Client = gate.Client { ..s.client, principal: id, parent: a.caller, session: a.session };
+    if !gate.valid(child) || child.principal == s.client.principal { return no; }
+    let row: claims.WorkspaceClaim = a.leases.entries[s.lease_index];
+    let end: i64 = select(row.expires_at_ms < s.expires,row.expires_at_ms,s.expires);
+    return Change { ok: true, slot: Slot { ..s, client: child, generation: expected + 1, expires: end } };
+}
+
+// Recheck live ancestry and lease state for acknowledgement, principal
+// lookup and each effect. The ordinary effect gate must also admit the job.
+fn admitted(s: Slot, a: Snapshot, generation: u64) -> (result: bool) {
+    if !current(s,a) || generation != s.generation || s.client.parent != a.caller
+        || s.client.session != a.session { return false; }
+    return s.client.principal == child_id(s.client,a.caller,a.session);
+}
+
+fn acknowledge(s: Slot, a: Snapshot, generation: u64) -> (result: [byte; up_to 1024]) {
+    if !admitted(s,a,generation) { return []; }
+    return gate.frame(gate.delegation_reply(s.client));
+}
+
+fn principal_info(s: Slot, a: Snapshot, generation: u64, packet: [byte; up_to 1024]) -> (result: [byte; up_to 1024]) {
+    if !admitted(s,a,generation) { return []; }
+    let q: [byte; up_to 1024] = gate.request(s.client,[112,114,105,110,99,105,112,97,108,95,105,110,102,111],[95,99,104,105,108,100],[123,125]);
+    if q.len == 0 || packet != gate.frame(q) { return []; }
+    return gate.frame(gate.child_info(s.client));
+}
