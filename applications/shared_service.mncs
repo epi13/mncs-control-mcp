@@ -60,6 +60,8 @@ fn deliver(ctx: app.ApplicationContext, l: Link, s: mux.Session, raw: [byte; up_
     let action: u64 = mux.route(s,l.channel,l.grant.evidence.request.session_id,l.grant.frame,digest);
     let bad: mux.Session = mux.Session { ..s, failed: true };
     if action == 0 {
+        // Never splice an error into the middle of a provider message.
+        if !s.boundary_ok { return bad; }
         let parsed: mcp.Frame = mcp.parse(raw);
         if !mcp.complete(parsed) { return bad; }
         let denied: mcp.Reply = history.refused(raw[parsed.id_start..parsed.id_end]);

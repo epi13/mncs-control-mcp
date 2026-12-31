@@ -307,6 +307,19 @@
         }
       ]
     },
+    "shared-session": {
+      "program": "@self",
+      "skip": 1,
+      "prefix": [
+        "run-app",
+        {
+          "relative": "../applications/shared.json"
+        },
+        "--no-cache",
+        "--step-budget",
+        "128000000"
+      ]
+    },
     "history-service": {
       "program": "@self",
       "skip": 1,
