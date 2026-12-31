@@ -1,0 +1,205 @@
+mncs 0.19;
+module mncs.control.shared_service.v1;
+
+use mncs.std.application.v1 as app;
+use mncs.std.process.v1 as proc;
+use mncs.std.sha256.v1 as sha;
+use mncs.control.shared.v1 as mux;
+use mncs.control.history_mcp.v1 as history;
+use mncs.fabric.history.v1 as hist;
+use mncs.control.mediation.v1 as control;
+use mncs.control.foreground_mcp.v1 as mcp;
+
+record Link { client: proc.ProcessHandle, backend: proc.ProcessHandle, channel: mux.Channel, grant: history.CallGrant }
+
+fn attach(ctx: app.ApplicationContext, path: [byte; up_to 1024]) -> (result: proc.ProcessStartResult)
+    capability transport effect process_run authorized_by transport
+{
+    let a: proc.EnvironmentEntry = proc.EnvironmentEntry { key: ctx.environment[0].key, value: ctx.environment[0].value };
+    let b: proc.EnvironmentEntry = proc.EnvironmentEntry { key: ctx.environment[1].key, value: ctx.environment[1].value };
+    let request: proc.ProcessRequest = proc.ProcessRequest {
+        program: [115,111,99,97,116], argv: [[83,84,68,73,79],path], argv_count: 2, current_dir: ctx.current_dir,
+        environment: [a,b], environment_count: 2,
+        resources: proc.ProcessResourceEnvelope { memory_high_bytes: 0, memory_max_bytes: 0, swap_max_bytes: 0, has_swap_max: false, process_max: 0 },
+        stdin: [], stdin_chunks: [], stdin_chunk_count: 0, stdout_limit: 4194304, stderr_limit: 1024, deadline_ms: 300000
+    };
+    return process_open(request);
+}
+
+fn send(h: proc.ProcessHandle, data: [byte; up_to 4096]) -> (result: bool)
+    capability transport effect process_run authorized_by transport
+{
+    iterate i up_to 256 carrying n: u64 = 0 {
+        if n == data.len { return true; }
+        let sent: u64 = process_input(proc.ProcessInput { handle: h, data: data[n..data.len] });
+        if sent > data.len -% n { return false; }
+        next n = n+sent;
+    }
+    return n == data.len;
+}
+
+fn stop(h: proc.ProcessHandle) -> (result: bool)
+    capability transport effect process_run authorized_by transport
+{
+    let cancel: proc.ProcessStreamObservation = process_cancel(h);
+    let done: proc.ProcessStreamObservation = process_reap(h);
+    return done.cleanup_complete;
+}
+
+fn healthy(r: proc.ProcessStreamObservation) -> (result: bool) {
+    return !r.stdout_truncated && !r.stderr_truncated && !r.deadline_exceeded && !r.output_exhausted && r.stderr.len == 0;
+}
+
+fn deliver(ctx: app.ApplicationContext, l: Link, s: mux.Session, raw: [byte; up_to 1024]) -> (result: mux.Session)
+    capability transport capability control_history capability service_clock
+    effect process_run authorized_by transport
+    effect structured_read authorized_by control_history
+    effect clock_read authorized_by service_clock
+{
+    let digest: [byte;32] = sha.digest_standard(raw);
+    let action: u64 = mux.route(s,l.channel,l.grant.evidence.request.session_id,l.grant.frame,digest);
+    let bad: mux.Session = mux.Session { ..s, failed: true };
+    if action == 0 {
+        let parsed: mcp.Frame = mcp.parse(raw);
+        if !mcp.complete(parsed) { return bad; }
+        let denied: mcp.Reply = history.refused(raw[parsed.id_start..parsed.id_end]);
+        if !send(l.client,denied.stdout) { return bad; }
+        return s;
+    }
+    if action == 1 {
+        if !send(l.backend,raw) { return bad; }
+        return mux.Session { ..s, opening: s.opening || digest == l.channel.opening,
+            ready: s.ready || (s.opening && digest == l.channel.ready) };
+    }
+    let now: u64 = clock_read();
+    let grant: history.CallGrant = l.grant;
+    let e: history.Evidence = history.Evidence { ..grant.evidence, now: now/1000 };
+    let frame: app.ApplicationContext = app.ApplicationContext { ..ctx, stdin: raw };
+    let result: app.ApplicationExit = history.execute(frame,e,history.dispatch_fabric_job(raw,l.grant,now/1000),now);
+    if result.exit_code != 0 || result.stdout.len == 0 || result.stderr.len != 0 { return bad; }
+    if !send(l.client,result.stdout) { return bad; }
+    return mux.Session { ..s, used: true };
+}
+
+record Scan { offset: u64, state: mux.Session }
+
+fn piece(ctx: app.ApplicationContext, l: Link, cur: Scan, page: [byte; up_to 4096]) -> (result: Scan)
+    capability transport capability control_history capability service_clock
+    effect process_run authorized_by transport
+    effect structured_read authorized_by control_history
+    effect clock_read authorized_by service_clock
+{
+    let s: mux.Session = cur.state;
+    let p: mux.Part = mux.take(s.line,page,cur.offset);
+    if p.opaque {
+        if !send(l.backend,s.line.prefix) { return Scan { ..cur, state: mux.Session { ..s, failed: true } }; }
+        if !send(l.backend,page[cur.offset..p.next_offset]) { return Scan { ..cur, state: mux.Session { ..s, failed: true } }; }
+        return Scan { offset: p.next_offset, state: mux.Session { ..s, line: p.line } };
+    }
+    if !p.complete { return Scan { offset: p.next_offset, state: mux.Session { ..s, line: p.line } }; }
+    let done: mux.Session = deliver(ctx,l,mux.Session { ..s, line: mux.empty() },p.line.prefix);
+    return Scan { offset: p.next_offset, state: done };
+}
+
+fn ingress(ctx: app.ApplicationContext, l: Link, prior: mux.Session, page: [byte; up_to 4096]) -> (result: mux.Session)
+    capability transport capability control_history capability service_clock
+    effect process_run authorized_by transport
+    effect structured_read authorized_by control_history
+    effect clock_read authorized_by service_clock
+{
+    iterate i up_to 1024 carrying cur: Scan = Scan { offset: 0, state: prior } {
+        if cur.offset >= page.len || cur.state.failed { return cur.state; }
+        next cur = piece(ctx,l,cur,page);
+    }
+    if cur.offset < page.len { return mux.Session { ..cur.state, failed: true }; }
+    return cur.state;
+}
+
+record Duplex { state: mux.Session, ack: mux.Line }
+
+fn response(l: Link, rx: Duplex, page: [byte; up_to 4096]) -> (result: Duplex)
+    capability transport effect process_run authorized_by transport
+{
+    let bad: Duplex = Duplex { ..rx, state: mux.Session { ..rx.state, failed: true } };
+    if page.len == 0 || !send(l.client,page) { return bad; }
+    let updated: mux.Session = mux.Session { ..rx.state, boundary_ok: page[page.len -% 1] == 10 };
+    if rx.state.accepted { return Duplex { ..rx, state: updated }; }
+    let first: mux.Part = mux.take(rx.ack,page,0);
+    if first.opaque { return bad; }
+    if first.complete && (!rx.state.opening || sha.digest_standard(first.line.prefix) != l.channel.accepted) { return bad; }
+    return Duplex { state: mux.Session { ..updated, accepted: first.complete }, ack: first.line };
+}
+
+fn egress(l: Link, prev: Duplex) -> (result: Duplex)
+    capability transport effect process_run authorized_by transport
+{
+    let bad: Duplex = Duplex { ..prev, state: mux.Session { ..prev.state, failed: true } };
+    let out: proc.ProcessStreamObservation = process_observe(l.backend);
+    if !healthy(out) || out.has_exit_code { return bad; }
+    iterate j up_to 1024 carrying rx: Duplex = prev {
+        if j >= out.stdout.len || rx.state.failed { return rx; }
+        next rx = response(l,rx,out.stdout[j]);
+    }
+    return rx;
+}
+
+fn cycle(ctx: app.ApplicationContext, l: Link, prev: Duplex) -> (result: Duplex)
+    capability transport capability control_history capability service_clock
+    effect process_run authorized_by transport
+    effect structured_read authorized_by control_history
+    effect clock_read authorized_by service_clock
+{
+    let bad: Duplex = Duplex { ..prev, state: mux.Session { ..prev.state, failed: true } };
+    let rx: Duplex = egress(l,prev);
+    if rx.state.failed { return bad; }
+    let incoming: proc.ProcessStreamObservation = process_observe(l.client);
+    if !healthy(incoming) { return bad; }
+    if incoming.has_exit_code {
+        if !incoming.success || incoming.stdout.len != 0 || rx.state.line.streaming || rx.state.line.prefix.len != 0 || !rx.state.boundary_ok { return bad; }
+        return Duplex { ..rx, state: mux.Session { ..rx.state, closed: true } };
+    }
+    iterate k up_to 1024 carrying state: mux.Session = rx.state {
+        if k >= incoming.stdout.len || state.failed { return Duplex { ..rx, state: state }; }
+        next state = ingress(ctx,l,state,incoming.stdout[k]);
+    }
+    return Duplex { ..rx, state: state };
+}
+
+fn run(ctx: app.ApplicationContext, l: Link) -> (result: bool)
+    capability transport capability control_history capability service_clock
+    effect process_run authorized_by transport
+    effect structured_read authorized_by control_history
+    effect clock_read authorized_by service_clock
+{
+    iterate i up_to 1024 carrying d: Duplex = Duplex { state: mux.start(), ack: mux.empty() } {
+        if d.state.failed { return false; }
+        if d.state.closed { return d.state.accepted && d.state.ready; }
+        next d = cycle(ctx,l,d);
+    }
+    return false;
+}
+
+fn main(ctx: app.ApplicationContext) -> (result: app.ApplicationExit)
+    capability transport capability control_history capability service_clock
+    effect process_run authorized_by transport
+    effect structured_read authorized_by control_history
+    effect clock_read authorized_by service_clock
+{
+    let err: app.ApplicationExit = app.failure([115,104,97,114,101,100,32,115,101,115,115,105,111,110,32,105,110,99,111,109,112,108,101,116,101,10],4);
+    if !app.context_is_bounded(ctx) || ctx.environment_count != 2 || ctx.stdin.len != 0 || ctx.argv_count != 0 { return err; }
+    let c: mux.Channel = structured_read([99,104,97,110,110,101,108,46,106,115,111,110],[109,110,99,115,46,99,111,110,116,114,111,108,46,99,104,97,110,110,101,108,47,49]);
+    let g: history.CallGrant = structured_read([100,105,115,112,97,116,99,104,46,106,115,111,110],[109,110,99,115,46,99,111,110,116,114,111,108,46,100,105,115,112,97,116,99,104,45,102,97,98,114,105,99,45,106,111,98,47,49]);
+    if c.session == 0 || c.session != g.evidence.request.session_id { return err; }
+    let a: proc.ProcessStartResult = attach(ctx,[85,78,73,88,45,67,79,78,78,69,67,84,58,99,108,105,101,110,116,46,115,111,99,107]);
+    if !a.has_handle { return err; }
+    let b: proc.ProcessStartResult = attach(ctx,[85,78,73,88,45,67,79,78,78,69,67,84,58,98,97,99,107,101,110,100,46,115,111,99,107]);
+    if !b.has_handle {
+        let closed: bool = stop(a.handle);
+        return err;
+    }
+    let ok: bool = run(ctx,Link { client: a.handle, backend: b.handle, channel: c, grant: g });
+    let left: bool = stop(a.handle);
+    let right: bool = stop(b.handle);
+    if !ok || !left || !right { return err; }
+    return app.success([115,104,97,114,101,100,32,115,101,115,115,105,111,110,32,99,108,111,115,101,100,10]);
+}

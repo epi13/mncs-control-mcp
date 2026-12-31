@@ -28,7 +28,7 @@ fn main(ctx: app.ApplicationContext) -> (result: app.ApplicationExit)
     let now: u64 = clock_read();
     let e: history.Evidence = history.Evidence { ..grant.evidence, now: now / 1000 };
     let d: mcp.Reply = admit(ctx.stdin,grant,now / 1000,use_adapter);
-    return execute(ctx,e,d,now);
+    return history.execute(ctx,e,d,now);
 }
 
 fn read_grant(use_adapter: bool) -> (result: history.CallGrant)
@@ -45,32 +45,4 @@ fn read_grant(use_adapter: bool) -> (result: history.CallGrant)
 fn admit(data: [byte; up_to 1024], g: history.CallGrant, now: u64, use_adapter: bool) -> (result: mcp.Reply) {
     if use_adapter { return history.dispatch_fabric_job(data,g,now); }
     return history.handle(data,history.Evidence { ..g.evidence, now: now });
-}
-
-fn execute(ctx: app.ApplicationContext, e: history.Evidence, d: mcp.Reply, now: u64) -> (result: app.ApplicationExit)
-    capability control_history capability service_clock capability transport
-    effect structured_read authorized_by control_history
-    effect clock_read authorized_by service_clock
-    effect process_run authorized_by transport
-{
-    if d.action == 0 { return app.success(d.stdout); }
-    if d.action != 1 || d.packet.len < 177 || d.packet.len > 240 || d.stdout.len != 0 || e.request.committed {
-        return app.failure([114,101,99,111,110,99,105,108,101,32,101,120,105,115,116,105,110,103,32,114,101,115,101,114,118,97,116,105,111,110,10],4);
-    }
-    let t: hist.Target = e.target;
-    let endpoint: link.Endpoint = structured_read([101,110,100,112,111,105,110,116,46,106,115,111,110],[109,110,99,115,46,102,97,98,114,105,99,46,104,105,115,116,111,114,121,45,101,110,100,112,111,105,110,116,47,49]);
-    let data: [byte; up_to 1024] = link.send(ctx,endpoint,true,d.packet,hist.remaining(t,now));
-    let end: u64 = clock_read();
-    if end < now || !link.matches(data,d.packet,t,end/1000) {
-        let uncertain: mcp.Reply = history.handle(ctx.stdin,history.Evidence { ..e, phase: 1 });
-        return app.success(uncertain.stdout);
-    }
-    // This variant has only one affirmative result. Both journals must
-    // have committed and the pinned transport must have returned cleanly.
-    let r: hist.Receipt = hist.Receipt { node: t.node, job: t.binding.job, inventory: t.binding.inventory,
-        compiler: t.binding.compiler, provider: t.binding.provider, lease: t.binding.lease,
-        completed: link.completed(data), authenticated: true, committed: true, exited: true, code: 0,
-        timeout: false, truncated: false, fallback: false, stdout: data[48..data.len], stderr: [] };
-    let reply: mcp.Reply = history.finish(ctx.stdin,history.Evidence { ..e, phase: 2, now: end / 1000 },r);
-    return app.success(reply.stdout);
 }

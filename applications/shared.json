@@ -1,0 +1,21 @@
+{
+  "schema_version": "mncs.native-application/1",
+  "application_identity": "mncs.control.shared_service",
+  "source": "shared_service.mncs",
+  "module": "mncs.control.shared_service.v1",
+  "entry_function": "main",
+  "profile": "0.19",
+  "libraries": [
+    "../src",
+    "../../mncs-fabric/src"
+  ],
+  "environment_keys": [
+    "PATH",
+    "XDG_RUNTIME_DIR"
+  ],
+  "required_capabilities": [
+    "control_history",
+    "service_clock",
+    "transport"
+  ]
+}

@@ -2,6 +2,7 @@ mncs 0.19;
 module mncs.control.tests.foreground;
 use mncs.test.assertions;
 use mncs.std.sha256.v1 as sha;
+use mncs.control.shared.v1 as mux;
 use mncs.control.history_mcp.v1 as history;
 use mncs.fabric.history.v1 as hist;
 use mncs.test.suite;
@@ -282,4 +283,36 @@ test default_adapter_binds_original_frame_and_live_evidence() -> (result: TestRe
         && history.dispatch_fabric_job(alter(data,21,56),g,e.now).packet.len == 0
         && history.dispatch_fabric_job(data,history.CallGrant { ..g, frame: [0;32] },e.now).packet.len == 0;
     return from_assertion(equals_bool(true,ok,37109));
+}
+
+test shared_lines_keep_opaque_suffix_and_next_call_separate() -> (result: TestResult) {
+    let prefix: mux.Part = mux.take(mux.empty(),[97,98],0);
+    let page: [byte; up_to 4096] = [99,10,100,10];
+    let joined: mux.Part = mux.take(prefix.line,page,0);
+    let tail: mux.Part = mux.take(mux.empty(),page,joined.next_offset);
+    let long: [byte;4096] = [65;4096];
+    let stream: mux.Part = mux.take(prefix.line,long,0);
+    let suffix: mux.Part = mux.take(stream.line,page,0);
+    let ok: bool = !prefix.complete && !joined.opaque && joined.complete && joined.line.prefix == [97,98,99,10]
+        && tail.line.prefix == [100,10] && stream.opaque && stream.line.streaming && stream.next_offset == 4096
+        && suffix.opaque && suffix.complete && !suffix.line.streaming && suffix.next_offset == 2
+        && mux.boundary(replace(long,3072,10),0) == 3073 && mux.boundary(replace(long,1023,10),0) == 1024;
+    return from_assertion(equals_bool(true,ok,37110));
+}
+
+test shared_native_route_requires_bound_session_and_handshake() -> (result: TestResult) {
+    let c: mux.Channel = mux.Channel { session: 42, opening: [1;32], accepted: [2;32], ready: [3;32] };
+    let a: mux.Session = mux.start();
+    let s: mux.Session = mux.Session { ..a, opening: true, accepted: true, ready: true };
+    let h: [byte;32] = sha.digest_standard(history_call());
+    let ok: bool = mux.route(a,c,42,h,[1;32]) == 1 && mux.route(a,c,42,h,h) == 0
+        && mux.route(s,c,42,h,h) == 2 && mux.route(s,c,41,h,h) == 0
+        && mux.route(mux.Session { ..s, accepted: false },c,42,h,h) == 0
+        && mux.route(mux.Session { ..s, ready: false },c,42,h,h) == 0
+        && mux.route(mux.Session { ..s, opening: false },c,42,h,h) == 0
+        && mux.route(mux.Session { ..s, used: true },c,42,h,h) == 0
+        && mux.route(mux.Session { ..s, used: true },c,42,h,[6;32]) == 1
+        && mux.route(mux.Session { ..s, boundary_ok: false },c,42,h,h) == 0
+        && mux.route(mux.Session { ..s, closed: true },c,42,h,[1;32]) == 0;
+    return from_assertion(equals_bool(true,ok,37111));
 }

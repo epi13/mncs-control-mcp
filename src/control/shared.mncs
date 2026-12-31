@@ -1,0 +1,75 @@
+mncs 0.19;
+module mncs.control.shared.v1;
+
+use mncs.std.sha256.v1 as sha;
+
+// These are digests of the complete JSON lines including their final LF.
+// The owner selects one session and one authorized native frame. All other
+// traffic stays with the original session owner, without reserialization.
+record Channel {
+    session: u64, opening: [byte;32], accepted: [byte;32], ready: [byte;32]
+}
+record Line {
+    prefix: [byte; up_to 1024], streaming: bool
+}
+record Part {
+    next_offset: u64, line: Line, complete: bool, opaque: bool
+}
+
+fn empty() -> (result: Line) { return Line { prefix: [], streaming: false }; }
+
+fn block_end(data: [byte; up_to 4096], offset: u64) -> (result: u64) {
+    iterate i up_to 1024 carrying n: u64 = offset {
+        if n >= data.len { return data.len; }
+        if data[n] == 10 { return n+1; }
+        next n = n+1;
+    }
+    return n;
+}
+
+fn boundary(data: [byte; up_to 4096], offset: u64) -> (result: u64) {
+    iterate i up_to 4 carrying pos: u64 = offset {
+        let end: u64 = block_end(data,pos);
+        if end >= data.len { return data.len; }
+        if data[end -% 1] == 10 { return end; }
+        next pos = end;
+    }
+    return pos;
+}
+
+// Only hold a prefix while it can still match a bounded native call.
+// Once opaque, forward all fragments through the next newline, including
+// bytes that resemble an independent request at a page boundary.
+fn take(previous: Line, page: [byte; up_to 4096], offset: u64) -> (result: Part) {
+    if offset >= page.len { return Part { next_offset: page.len, line: previous, complete: false, opaque: false }; }
+    let end: u64 = boundary(page,offset);
+    let count: u64 = end -% offset;
+    let complete: bool = page[end -% 1] == 10;
+    if previous.streaming || previous.prefix.len + count > 1024 {
+        return Part { next_offset: end, line: Line { prefix: [], streaming: !complete }, complete: complete, opaque: true };
+    }
+    let zero: [byte;1024] = [0;1024];
+    let n: u64 = previous.prefix.len;
+    let raw: [byte;1024] = copy_span(copy_span(zero,0,previous.prefix,0,n),n,page,offset,count);
+    return Part { next_offset: end, line: Line { prefix: raw[0..n+count], streaming: false }, complete: complete, opaque: false };
+}
+
+record Session {
+    line: Line, opening: bool, accepted: bool, ready: bool, used: bool,
+    boundary_ok: bool, failed: bool, closed: bool
+}
+
+fn start() -> (result: Session) {
+    return Session { line: empty(), opening: false, accepted: false, ready: false,
+        used: false, boundary_ok: true, failed: false, closed: false };
+}
+
+// Authentication and the exact effect grant come from the owner, never
+// from the handshake. A matching grant is consumed before any effect.
+// 0 = reject, 1 = forward to the original provider, 2 = native call.
+fn route(s: Session, c: Channel, session: u64, frame: [byte;32], digest: [byte;32]) -> (result: u64) {
+    if s.closed || s.failed || c.session == 0 || c.session != session { return 0; }
+    if frame != digest { return 1; }
+    if !s.opening || !s.accepted || !s.ready || s.used || !s.boundary_ok { return 0; }
+    return 2;
+}
