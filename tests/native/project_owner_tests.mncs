@@ -81,3 +81,18 @@ test recheck_ancestry_and_lease_before_use() -> (result: TestResult) {
         && owner.acknowledge(c.slot,revoked,13).len == 0
         && !owner.delegate_project(slot(),wrong,12,request()).ok,37134));
 }
+
+test durable_row_tracks_generation_peer_and_lease() -> (result: TestResult) {
+    let a: owner.Snapshot = view();
+    let s: owner.Slot = slot();
+    let row: [byte; up_to 64] = owner.registry_row(s,a,16);
+    let next_slot: owner.Slot = owner.Slot { ..s, generation: 13 };
+    let moved: owner.Slot = owner.Slot { ..s, peer_start: 18 };
+    let peer: owner.Snapshot = owner.Snapshot { ..a, peer_start: 18 };
+    let revoked: owner.Snapshot = owner.Snapshot { ..a, revoked: true };
+    let later: owner.Snapshot = owner.Snapshot { ..a, now: 22 };
+    return from_assertion(equals_bool(true,row.len == 64 && row == owner.registry_row(s,later,16)
+        && row != owner.registry_row(next_slot,a,16) && row != owner.registry_row(s,a,17)
+        && row != owner.registry_row(moved,peer,16) && owner.registry_row(moved,a,16).len == 0
+        && owner.registry_row(s,revoked,16).len == 0 && owner.registry_row(s,a,0).len == 0,37135));
+}

@@ -5,6 +5,7 @@ use mncs.control.handoff.v1 as gate;
 use mncs.control.issuance.v1 as issue;
 use mncs.environment.claims.v1 as claims;
 use mncs.std.sha256.v1 as sha;
+use mncs.std.encoding.v1 as enc;
 use mncs.std.byte_writer.v1 as bw;
 
 // One owner registry slot. Only the owner may construct these records.
@@ -93,4 +94,30 @@ fn principal_info(s: Slot, a: Snapshot, generation: u64, packet: [byte; up_to 10
     let q: [byte; up_to 1024] = gate.request(s.client,[112,114,105,110,99,105,112,97,108,95,105,110,102,111],[95,99,104,105,108,100],[123,125]);
     if q.len == 0 || packet != gate.frame(q) { return []; }
     return gate.frame(gate.child_info(s.client));
+}
+
+// Canonical registry row: the child identifier suffix followed by a
+// commitment to the exact grant, transport peer, ancestry and lease.
+// The token is used only in memory and never persisted. All variable
+// identifiers in this transcript have fixed validated wire lengths.
+fn registry_row(parent: Slot, a: Snapshot, revision: u64) -> (result: [byte; up_to 64]) {
+    if !current(parent,a) || parent.generation == 18446744073709551615 || parent.client.parent.len != 0 { return []; }
+    let req: [byte; up_to 1024] = gate.delegation_request(parent.client,a.session);
+    if req.len == 0 { return []; }
+    let id: [byte; up_to 64] = child_id(parent.client,a.caller,a.session);
+    if id.len != 36 || id == parent.client.principal { return []; }
+    let c: claims.WorkspaceClaim = a.leases.entries[parent.lease_index];
+    let lease: [byte; up_to 64] = claims.lease_record(a.rights,revision,parent.lease_index,c.generation,c.expires_at_ms);
+    if lease.len != 64 { return []; }
+    let tag: bw.ByteWriter = bw.append(bw.open(),[109,110,99,115,46,99,111,110,116,114,111,108,46,114,101,103,105,115,116,114,121,47,49]);
+    let grant: bw.ByteWriter = bw.append(bw.append(tag,sha.digest_standard(req)),lease);
+    let issuer: bw.ByteWriter = bw.append(bw.append(grant,a.operator_id),parent.client.principal);
+    let ancestry: bw.ByteWriter = bw.append(bw.append(issuer,a.caller),id);
+    let peer: bw.ByteWriter = bw.append(bw.append(ancestry,enc.encode_u64(a.peer_pid)),enc.encode_u64(a.peer_start));
+    let route: bw.ByteWriter = bw.append(bw.append(peer,enc.encode_u64(a.tunnel)),enc.encode_u64(parent.generation));
+    let row: bw.ByteWriter = bw.append(route,enc.encode_u64(parent.expires as u64));
+    if !row.ok { return []; }
+    let zero: [byte;64] = [0;64];
+    let name: [byte;64] = copy_span(zero,0,id,4,32);
+    return copy_span(name,32,sha.digest_standard(bw.finish(row)),0,32);
 }
